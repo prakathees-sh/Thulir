@@ -31,16 +31,20 @@ export const PRIORITY_CONFIG = Object.freeze({
   }),
   nearbyRadiusKm: 1.0,
   nearbyRules: Object.freeze([
-    { minCount: 5, points: 15, label: '5+ nearby unresolved reports' },
-    { minCount: 3, points: 10, label: '3–4 nearby unresolved reports' },
-    { minCount: 1, points: 5, label: '1–2 nearby unresolved reports' },
+    { minCount: 5, points: 10, label: '5+ nearby unresolved reports' },
+    { minCount: 3, points: 7, label: '3–4 nearby unresolved reports' },
+    { minCount: 1, points: 4, label: '1–2 nearby unresolved reports' },
     { minCount: 0, points: 0, label: 'No nearby unresolved reports' },
   ]),
   sensitiveLocationPoints: 10,
+  repeatedLocationRadiusKm: 0.1,
+  repeatedLocationPoints: 10,
+  publicLocationRadiusKm: 2,
+  publicLocationPoints: 5,
   thresholds: Object.freeze({
-    lowMax: 29,
-    mediumMax: 59,
-    highMax: 79,
+    lowMax: 24,
+    mediumMax: 49,
+    highMax: 74,
   }),
 });
 
@@ -106,8 +110,13 @@ export const calculatePriority = ({
   category,
   createdAt,
   severityLevel = 'unassessed',
+  reportedSeverityLevel = 'unassessed',
   nearSensitiveLocation = false,
   nearbyUnresolvedCount = 0,
+  repeatedReportCount = 0,
+  nearPublicLocation = false,
+  estimatedWeightKg = null,
+  issueCategoryPriority = null,
   now = new Date(),
 }) => {
   const factors = [];
@@ -121,6 +130,16 @@ export const calculatePriority = ({
     points: categoryPoints,
     detail: category || 'Other',
   });
+
+  const hasWeight=estimatedWeightKg!==null&&estimatedWeightKg!==undefined&&estimatedWeightKg!=='';
+  const weight=hasWeight?Number(estimatedWeightKg):NaN;
+  const weightPoints=Number.isFinite(weight)&&weight>=500?12:Number.isFinite(weight)&&weight>=100?8:Number.isFinite(weight)&&weight>=25?4:0;
+  if(hasWeight)factors.push({key:'estimated_quantity',label:'Estimated waste quantity',points:weightPoints,detail:Number.isFinite(weight)&&weight>=0?`${weight} kg estimated`:'Invalid quantity'});
+
+  const repeated=Math.max(0,Math.floor(Number(repeatedReportCount)||0));
+  factors.push({key:'repeated_location',label:'Repeated reports at this location',points:repeated?PRIORITY_CONFIG.repeatedLocationPoints:0,detail:repeated?`${repeated} similar report(s) within ${PRIORITY_CONFIG.repeatedLocationRadiusKm} km`:'No repeated reports at this location'});
+
+  factors.push({key:'public_location',label:'Nearby compatible public location',points:nearPublicLocation?PRIORITY_CONFIG.publicLocationPoints:0,detail:nearPublicLocation?`Within ${PRIORITY_CONFIG.publicLocationRadiusKm} km of a compatible verified public facility`:'No nearby compatible verified public facility recorded'});
 
   // 2. Time since submission factor
   const submittedMs = createdAt ? new Date(createdAt).getTime() : now.getTime();
@@ -138,13 +157,12 @@ export const calculatePriority = ({
   });
 
   // 3. Admin-confirmed severity factor
-  const normalizedSeverity = PRIORITY_CONFIG.severityScores[severityLevel]
-    ? severityLevel
-    : 'unassessed';
+  const severityInput=severityLevel!=='unassessed'?severityLevel:reportedSeverityLevel;
+  const normalizedSeverity = PRIORITY_CONFIG.severityScores[severityInput] ? severityInput : 'unassessed';
   const severityRule = PRIORITY_CONFIG.severityScores[normalizedSeverity];
   factors.push({
     key: 'severity',
-    label: 'Admin-confirmed severity',
+    label: severityLevel!=='unassessed'?'Admin-confirmed severity':reportedSeverityLevel!=='unassessed'?'Citizen-reported severity':'Reported severity',
     points: severityRule.points,
     detail: severityRule.label,
   });
@@ -173,7 +191,10 @@ export const calculatePriority = ({
   });
 
   const rawScore = factors.reduce((sum, factor) => sum + factor.points, 0);
-  const score = Math.max(0, Math.min(100, Math.round(rawScore)));
+  const suggestedMinimum=PRIORITY_LEVELS.includes(issueCategoryPriority)?getDefaultScoreForLevel(issueCategoryPriority):0;
+  const categoryAdjustment=Math.max(0,suggestedMinimum-rawScore);
+  if(categoryAdjustment) factors.push({key:'issue_type_suggestion',label:'Issue category suggestion',points:categoryAdjustment,detail:`Category suggests at least ${issueCategoryPriority} priority; review and override if needed`});
+  const score = Math.max(0, Math.min(100, Math.round(rawScore+categoryAdjustment)));
   const level = getPriorityLevelForScore(score);
 
   return {

@@ -1,7 +1,9 @@
 import { getDatabase } from '../db/index.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { removeUploadedFileQuietly } from '../middleware/uploadMiddleware.js';
-import { calculatePriority } from '../utils/priorityEngine.js';
+import { calculatePriority, getDefaultScoreForLevel } from '../utils/priorityEngine.js';
+import { getFileSha256, recordImageUpload } from './imageReviewController.js';
+import { ISSUE_CATEGORY_CONFIG, isIssueCategory } from '../utils/issueCategories.js';
 
 export const ALLOWED_CATEGORIES = [
   'Plastic Waste',
@@ -48,6 +50,10 @@ const toReportResponse = (row) => ({
   id: row.id,
   citizenId: row.citizen_id,
   category: row.category,
+  issueCategory: row.issue_category || null,
+  estimatedWeightKg: row.estimated_weight_kg ?? null,
+    reportedSeverity: row.reported_severity || 'unassessed',
+    isDemo: Boolean(row.is_demo),
   description: row.description,
   latitude: row.latitude,
   longitude: row.longitude,
@@ -76,11 +82,24 @@ export const createReport = (req, res, next) => {
   const uploadedFilePath = req.file?.path;
 
   try {
-    const category = typeof req.body?.category === 'string' ? req.body.category.trim() : '';
+    const issueCategory = typeof req.body?.issueCategory === 'string' ? req.body.issueCategory.trim() : null;
+    if (issueCategory && !isIssueCategory(issueCategory)) throw new AppError('Please select a valid issue category.', 400, 'VALIDATION_ERROR');
+    const category = issueCategory
+      ? ISSUE_CATEGORY_CONFIG[issueCategory].wasteCategory
+      : typeof req.body?.category === 'string' ? req.body.category.trim() : '';
     const description =
       typeof req.body?.description === 'string' ? req.body.description.trim() : '';
     const latitude = parseCoordinate(req.body?.latitude, -90, 90);
     const longitude = parseCoordinate(req.body?.longitude, -180, 180);
+    const district = typeof req.body?.district === 'string' ? req.body.district.trim().slice(0, 100) : '';
+    const ward = typeof req.body?.ward === 'string' ? req.body.ward.trim().slice(0, 100) : '';
+    const severityValues = ['unassessed','low','moderate','high','severe'];
+    if (req.body?.reportedSeverity !== undefined && !severityValues.includes(req.body.reportedSeverity)) {
+      throw new AppError('Please select a valid reported severity.', 400, 'VALIDATION_ERROR');
+    }
+    const reportedSeverity = req.body?.reportedSeverity || 'unassessed';
+    const estimatedWeightKg=req.body?.estimatedWeightKg===undefined||String(req.body.estimatedWeightKg).trim()===''?null:Number(req.body.estimatedWeightKg);
+    if(estimatedWeightKg!==null&&(!Number.isFinite(estimatedWeightKg)||estimatedWeightKg<0||estimatedWeightKg>100000))throw new AppError('Estimated waste quantity must be between 0 and 100,000 kg.',400,'VALIDATION_ERROR');
 
     if (!ALLOWED_CATEGORIES.includes(category)) {
       throw new AppError('Please select a valid waste category.', 400, 'VALIDATION_ERROR');
@@ -115,12 +134,15 @@ export const createReport = (req, res, next) => {
     }
 
     const imagePath = `/uploads/reports/${req.file.filename}`;
+    const imageSha256 = getFileSha256(req.file.path);
     const db = getDatabase();
     const initialPriority = calculatePriority({
       category,
       createdAt: new Date().toISOString(),
-      severityLevel: 'unassessed',
+      reportedSeverityLevel: reportedSeverity,
       nearSensitiveLocation: false,
+      estimatedWeightKg,
+      issueCategoryPriority: issueCategory?ISSUE_CATEGORY_CONFIG[issueCategory].priority:null,
     });
 
     const createTx = db.transaction(() => {
@@ -128,10 +150,10 @@ export const createReport = (req, res, next) => {
         .prepare(
           `INSERT INTO waste_reports (
             citizen_id, reporter_id, category, title, description,
-            latitude, longitude, image_path, photo_url, status,
+            latitude, longitude, district, ward, reported_severity, estimated_weight_kg, image_path, photo_url, image_sha256, issue_category, status,
             priority_score, priority_level, priority_factors,
             severity_level, near_sensitive_location, verification_status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, 'unassessed', 0, 'pending')`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, 'unassessed', 0, 'pending')`
         )
         .run(
           req.user.id,
@@ -141,8 +163,14 @@ export const createReport = (req, res, next) => {
           description,
           latitude,
           longitude,
+          district || null,
+          ward || null,
+          reportedSeverity,
+          estimatedWeightKg,
           imagePath,
           imagePath,
+          imageSha256,
+          issueCategory,
           initialPriority.score,
           initialPriority.level,
           JSON.stringify(initialPriority.factors)
@@ -156,7 +184,7 @@ export const createReport = (req, res, next) => {
 
       return db
         .prepare(
-          `SELECT id, citizen_id, category, description, latitude, longitude,
+          `SELECT id, citizen_id, category, issue_category, description, latitude, longitude, reported_severity, is_demo,
                   image_path, status, verification_status, rejection_reason,
                   collected_at, resolved_at, created_at, updated_at
            FROM waste_reports
@@ -166,6 +194,7 @@ export const createReport = (req, res, next) => {
     });
 
     const created = createTx();
+    recordImageUpload({ reportId: created.id, sha256: imageSha256, imagePath, consented: req.body?.aiAnalysisConsent === 'true' });
 
     res.status(201).json({
       message: 'Waste report submitted successfully.',
@@ -182,7 +211,7 @@ export const getMyReports = (req, res, next) => {
     const db = getDatabase();
     const rows = db
       .prepare(
-        `SELECT id, citizen_id, category, description, latitude, longitude,
+        `SELECT id, citizen_id, category, issue_category, description, latitude, longitude, reported_severity, is_demo,
                 image_path, status, verification_status, rejection_reason,
                 collected_at, resolved_at, created_at, updated_at
          FROM waste_reports
@@ -209,7 +238,7 @@ export const getReportById = (req, res, next) => {
     const db = getDatabase();
     const row = db
       .prepare(
-        `SELECT id, citizen_id, category, description, latitude, longitude,
+        `SELECT id, citizen_id, category, issue_category, description, latitude, longitude, reported_severity, is_demo,
                 image_path, status, verification_status, rejection_reason,
                 collected_at, resolved_at, created_at, updated_at
          FROM waste_reports

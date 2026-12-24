@@ -50,9 +50,12 @@ export const requireAuth = (req, _res, next) => {
 
   const row = db
     .prepare(
-      `SELECT u.id, u.full_name, u.email, u.role, u.status, u.created_at, s.expires_at
+      `SELECT u.id, u.full_name, u.email, u.role, u.organization_id, u.status, u.created_at,
+              o.name AS organization_name, o.type AS organization_type,
+              s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
+       LEFT JOIN organizations o ON o.id = u.organization_id
        WHERE s.token_hash = ? AND s.expires_at > ?`
     )
     .get(tokenHash, nowIso);

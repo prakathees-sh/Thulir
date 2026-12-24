@@ -1,0 +1,189 @@
+import { getDatabase } from '../db/index.js';
+import { AppError } from '../middleware/errorHandler.js';
+import { assertWorkerEligible, getWorkerProfile, mapShift, validateShiftInput, checkShiftOverlap, parseTNDateTime, TN_TIME_ZONE } from '../utils/workforce.js';
+import { generateAssignmentCode } from '../utils/qrCode.js';
+import { ISSUE_CATEGORY_CONFIG } from '../utils/issueCategories.js';
+import crypto from 'node:crypto';
+import { hashPassword } from '../utils/auth.js';
+
+const EMPLOYEE_ROLES = ['Team Leader','Sanitation Worker','Collection Worker','Volunteer','Recycling Specialist','Authorized Waste Specialist'];
+const TEAM_AVAILABILITY = ['available','partially_assigned','busy','off_duty'];
+const ACTIVE_REPORT_STATES = ['assigned','collected'];
+
+const readArray = (value) => { try { const data = JSON.parse(value || '[]'); return Array.isArray(data) ? data : []; } catch { return []; } };
+
+const mapTeam = (db, row, report = null) => {
+  const zones = db.prepare('SELECT zone_name FROM team_coverage_zones WHERE team_id=? ORDER BY zone_name').all(row.id).map((item) => item.zone_name);
+  const activeAssignments = Number(db.prepare(`SELECT COUNT(*) n FROM report_assignments a JOIN waste_reports r ON r.id=a.report_id
+    WHERE a.team_id=? AND a.is_active=1 AND r.status='assigned'`).get(row.id).n || 0);
+  const completedAssignments = Number(db.prepare(`SELECT COUNT(*) n FROM report_assignments a JOIN waste_reports r ON r.id=a.report_id
+    WHERE a.team_id=? AND r.status IN ('collected','resolved')`).get(row.id).n || 0);
+  const declinedAssignments = Number(db.prepare("SELECT COUNT(*) n FROM report_assignments WHERE team_id=? AND acceptance_status='declined'").get(row.id).n || 0);
+  const employeeCount = Number(db.prepare('SELECT COUNT(*) n FROM worker_profiles WHERE team_id=? AND is_active=1').get(row.id).n || 0);
+  const employees = db.prepare("SELECT u.id,u.full_name,p.worker_role,p.is_active FROM worker_profiles p JOIN users u ON u.id=p.user_id WHERE p.team_id=? AND p.is_active=1 AND u.status='active' ORDER BY CASE WHEN p.user_id=? THEN 0 ELSE 1 END,u.full_name").all(row.id,row.leader_employee_id||-1).map((employee)=>{const profile=getWorkerProfile(db,employee.id);return {id:employee.id,fullName:employee.full_name,workerRole:employee.worker_role||'Collection Worker',isActive:Boolean(employee.is_active),available:Boolean(profile?.eligible)};});
+  const leader = row.leader_employee_id ? getWorkerProfile(db, row.leader_employee_id) : null;
+  let availability = row.availability;
+  if (availability !== 'off_duty' && availability !== 'busy') availability = activeAssignments >= row.task_capacity ? 'busy' : activeAssignments ? 'partially_assigned' : 'available';
+  let requiredSpecialization = report?.issue_category ? ISSUE_CATEGORY_CONFIG[report.issue_category]?.specialization : null;
+  if (!requiredSpecialization && report?.category === 'Hazardous Waste') requiredSpecialization = 'authorized_hazardous';
+  const reportZone = String(report?.ward || '').trim() || String(report?.district || '').trim();
+  const zoneMatch = !report || zones.some((zone) => zone.toLowerCase() === reportZone.toLowerCase()) || (reportZone.toLowerCase() !== 'karur' && zones.some((zone) => zone.toLowerCase() === 'karur'));
+  const orgTypeRequirement=ISSUE_CATEGORY_CONFIG[report?.issue_category];const allowedOrgTypes=orgTypeRequirement?.organizationTypes|| (orgTypeRequirement?.organizationType?[orgTypeRequirement.organizationType]:[]);
+  const orgTypeMatch = !report || !allowedOrgTypes.length || allowedOrgTypes.includes(row.organization_type);
+  const specializationMatch = !requiredSpecialization || row.specialization === requiredSpecialization;
+  const leaderSafe = !report || report.category !== 'Hazardous Waste' && report.issue_category !== 'hazardous_waste' || (row.specialization === 'authorized_hazardous' && row.organization_type === 'municipality' && employees.some((employee)=>employee.workerRole==='Authorized Waste Specialist'&&employee.available));
+  const available = row.is_active === 1 && row.organization_active === 1 && row.organization_availability !== 'unavailable' && availability !== 'off_duty' && availability !== 'busy' && activeAssignments < row.task_capacity && employees.some((employee)=>employee.available);
+  const eligible = available && orgTypeMatch && specializationMatch && leaderSafe;
+  return {
+    id: row.id, name: row.name, organizationId: row.organization_id, organizationName: row.organization_name,
+    organizationType: row.organization_type, organizationActive: Boolean(row.organization_active), leaderEmployeeId: row.leader_employee_id,
+    leaderName: leader?.fullName || null, leader, primaryZone: row.primary_zone, zones,
+    specialization: row.specialization, availability, baseAvailability: row.availability,
+    employees, employeeCount, taskCapacity: Number(row.task_capacity), activeAssignments, completedAssignments,
+    declinedAssignments, remainingCapacity: Math.max(0, Number(row.task_capacity) - activeAssignments),
+    isActive: Boolean(row.is_active), isDemo: Boolean(row.is_demo), eligible: Boolean(eligible),
+    zoneMatch: Boolean(zoneMatch), requiresZoneConfirmation: Boolean(report && !zoneMatch),
+    requiredSpecialization, recommendationReason: !orgTypeMatch ? 'Organization type does not match the suggested routing.' : !specializationMatch ? 'Team specialization does not match this issue.' : !leaderSafe ? 'Hazardous waste requires an authorized municipal specialist team.' : !available ? 'Team is off duty, inactive, or at capacity.' : zoneMatch ? `Recommended: ${row.name} covers ${reportZone || row.primary_zone}, has available capacity and matches the required specialization.` : `Neighboring-zone team: confirm coverage outside ${reportZone} before dispatch.`,
+  };
+};
+
+const TEAM_SELECT = `SELECT t.*,o.name organization_name,o.type organization_type,o.is_active organization_active,o.availability organization_availability
+  FROM workforce_teams t JOIN organizations o ON o.id=t.organization_id`;
+
+const allTeams = (db, report = null) => db.prepare(`${TEAM_SELECT} ORDER BY t.name`).all().map((row) => mapTeam(db, row, report));
+
+export const getAdminTeams = (req, res, next) => { try {
+  const db = getDatabase(); const reportId = req.query.reportId ? Number(req.query.reportId) : null;
+  const report = reportId ? db.prepare('SELECT id,category,issue_category,district,ward FROM waste_reports WHERE id=?').get(reportId) : null;
+  if (reportId && !report) throw new AppError('Report not found.',404,'NOT_FOUND');
+  let teams = allTeams(db, report);
+  const { organizationType, availability, zone, specialization, workload } = req.query;
+  if (organizationType) teams = teams.filter((team) => team.organizationType === organizationType);
+  if (availability) teams = teams.filter((team) => team.availability === availability);
+  if (zone) teams = teams.filter((team) => team.zones.some((item) => item.toLowerCase() === String(zone).toLowerCase()));
+  if (specialization) teams = teams.filter((team) => team.specialization === specialization);
+  if (workload === 'available') teams = teams.filter((team) => team.remainingCapacity > 0);
+  else if(workload==='at_capacity')teams=teams.filter((team)=>team.remainingCapacity===0);
+  else if(workload==='idle')teams=teams.filter((team)=>team.activeAssignments===0);
+  else if(workload==='active')teams=teams.filter((team)=>team.activeAssignments>0);
+  if (report) teams.sort((a,b) => Number(b.eligible && b.zoneMatch)-Number(a.eligible && a.zoneMatch) || Number(b.eligible)-Number(a.eligible) || a.activeAssignments-b.activeAssignments);
+  res.json({ teams, reportId: report?.id || null, issueRequirement: report ? ISSUE_CATEGORY_CONFIG[report.issue_category] || null : null });
+} catch(e) { next(e); } };
+
+export const createAdminTeam = (req, res, next) => { try {
+  const db = getDatabase(); const body = req.body || {}; const name = String(body.name || '').trim();
+  const organizationId = Number(body.organizationId); const primaryZone = String(body.primaryZone || '').trim();
+  const specialization = String(body.specialization || '').trim(); const capacity = Number(body.taskCapacity || 3);
+  const organization = db.prepare('SELECT id FROM organizations WHERE id=? AND is_active=1').get(organizationId);
+  if (name.length < 3 || !organization || !primaryZone || !specialization || !Number.isInteger(capacity) || capacity < 1 || capacity > 100) throw new AppError('Provide a team name, active organization, zone, specialization and valid capacity.',400,'VALIDATION_ERROR');
+  if (body.availability && !TEAM_AVAILABILITY.includes(body.availability)) throw new AppError('Invalid team availability.',400,'VALIDATION_ERROR');
+  const zones = [...new Set([primaryZone,...(Array.isArray(body.zones)?body.zones.map(String):[])].map((zone)=>zone.trim()).filter(Boolean))];
+  const result = db.transaction(() => {
+    const created = db.prepare(`INSERT INTO workforce_teams(name,organization_id,primary_zone,specialization,availability,task_capacity,is_active,is_demo)
+      VALUES(?,?,?,?,?,?,?,?)`).run(name,organizationId,primaryZone,specialization,body.availability || 'available',capacity,body.isActive === false ? 0 : 1,body.isDemo ? 1 : 0);
+    const addZone = db.prepare('INSERT INTO team_coverage_zones(team_id,zone_name) VALUES(?,?)');
+    zones.forEach((zone) => addZone.run(created.lastInsertRowid,zone));
+    return created.lastInsertRowid;
+  })();
+  res.status(201).json({ team: allTeams(db).find((team) => team.id === result) });
+} catch(e) { next(e); } };
+
+export const updateAdminTeam = (req, res, next) => { try {
+  const db = getDatabase(); const id = Number(req.params.id); const current = db.prepare('SELECT * FROM workforce_teams WHERE id=?').get(id);
+  if (!current) throw new AppError('Team not found.',404,'NOT_FOUND');
+  const body = req.body || {}; const values = { name: String(body.name ?? current.name).trim(), organizationId: Number(body.organizationId ?? current.organization_id), leaderEmployeeId: body.leaderEmployeeId === undefined ? current.leader_employee_id : body.leaderEmployeeId ? Number(body.leaderEmployeeId) : null, primaryZone: String(body.primaryZone ?? current.primary_zone).trim(), specialization: String(body.specialization ?? current.specialization).trim(), availability: body.availability ?? current.availability, taskCapacity: Number(body.taskCapacity ?? current.task_capacity), isActive: body.isActive === undefined ? current.is_active : body.isActive ? 1 : 0, isDemo: body.isDemo === undefined ? current.is_demo : body.isDemo ? 1 : 0 };
+  if (values.name.length < 3 || !db.prepare('SELECT id FROM organizations WHERE id=?').get(values.organizationId) || !values.primaryZone || !values.specialization || !TEAM_AVAILABILITY.includes(values.availability) || !Number.isInteger(values.taskCapacity) || values.taskCapacity < 1 || values.taskCapacity > 100) throw new AppError('Invalid team details.',400,'VALIDATION_ERROR');
+  if (values.leaderEmployeeId && !db.prepare('SELECT user_id FROM worker_profiles WHERE user_id=? AND team_id=? AND is_active=1').get(values.leaderEmployeeId,id)) throw new AppError('Team leader must be an active employee in this team.',400,'VALIDATION_ERROR');
+  db.transaction(() => {
+    db.prepare(`UPDATE workforce_teams SET name=?,organization_id=?,leader_employee_id=?,primary_zone=?,specialization=?,availability=?,task_capacity=?,is_active=?,is_demo=?,updated_at=? WHERE id=?`).run(values.name,values.organizationId,values.leaderEmployeeId,values.primaryZone,values.specialization,values.availability,values.taskCapacity,values.isActive,values.isDemo,new Date().toISOString(),id);
+    if (Array.isArray(body.zones)) { db.prepare('DELETE FROM team_coverage_zones WHERE team_id=?').run(id); const insert=db.prepare('INSERT INTO team_coverage_zones(team_id,zone_name) VALUES(?,?)'); [...new Set([values.primaryZone,...body.zones.map(String).map((z)=>z.trim()).filter(Boolean)])].forEach((zone)=>insert.run(id,zone)); }
+  })();
+  res.json({ team: allTeams(db).find((team) => team.id === id) });
+} catch(e) { next(e); } };
+
+export const createAdminWorker = (req,res,next) => { try {
+  const db=getDatabase(); const body=req.body||{}; const fullName=String(body.fullName||'').trim(); const email=String(body.email||'').trim().toLowerCase(); const teamId=body.teamId?Number(body.teamId):null;
+  if(fullName.length<3||!/^\S+@\S+\.\S+$/.test(email)||!EMPLOYEE_ROLES.includes(body.workerRole)) throw new AppError('Provide a valid employee name, email and role.',400,'VALIDATION_ERROR');
+  const employeeAvailability=body.availabilityStatus||body.availability||'available';const employeeCapacity=body.maxActiveTasks===undefined?3:Number(body.maxActiveTasks);
+  if(!['available','on_duty','busy','off_duty','on_leave'].includes(employeeAvailability)||!Number.isInteger(employeeCapacity)||employeeCapacity<1||employeeCapacity>50)throw new AppError('Invalid employee availability or task capacity.',400,'VALIDATION_ERROR');
+  const team=teamId?db.prepare('SELECT * FROM workforce_teams WHERE id=? AND is_active=1').get(teamId):null; if(teamId&&!team) throw new AppError('Team is not available.',400,'VALIDATION_ERROR');
+  const asArray=(value)=>Array.isArray(value)?value.map(String):typeof value==='string'?value.split(',').map((item)=>item.trim()).filter(Boolean):[];
+  const created=db.transaction(()=>{const user=db.prepare(`INSERT INTO users(full_name,email,password_hash,role,status,organization_id) VALUES(?,?,?,'collector','active',?)`).run(fullName,email,hashPassword(crypto.randomBytes(24).toString('hex')),team?.organization_id||null);const id=Number(user.lastInsertRowid);const code=String(body.employeeCode||`TH-${String(id).padStart(5,'0')}`).trim();db.prepare(`INSERT INTO worker_profiles(user_id,organization_id,district,wards,supported_categories,availability_status,max_active_tasks,is_active,is_demo,team_id,employee_code,worker_role,specialization) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id,team?.organization_id||null,String(body.zone||team?.primary_zone||'').trim(),JSON.stringify(asArray(body.wards)),JSON.stringify(asArray(body.supportedCategories)),employeeAvailability,employeeCapacity,body.isActive===false?0:1,body.isDemo?1:0,teamId,code,body.workerRole,String(body.specialization||team?.specialization||'general_collection'));return id;})();
+  if(body.workerRole==='Team Leader'&&teamId) db.prepare('UPDATE workforce_teams SET leader_employee_id=? WHERE id=?').run(created,teamId);
+  res.status(201).json({worker:getWorkerProfile(db,created)});
+}catch(e){if(e.code==='SQLITE_CONSTRAINT_UNIQUE')return next(new AppError('An employee with this email or employee ID already exists.',409,'DUPLICATE_EMPLOYEE'));next(e);} };
+
+export const dispatchReportToTeam = (req,res,next) => { try {
+  const db=getDatabase(); const reportId=Number(req.params.id); const body=req.body||{}; const teamId=Number(body.teamId); const teamRow=db.prepare(`${TEAM_SELECT} WHERE t.id=?`).get(teamId); const report=db.prepare('SELECT * FROM waste_reports WHERE id=?').get(reportId);
+  if(!report) throw new AppError('Report not found.',404,'NOT_FOUND'); if(!teamRow) throw new AppError('Team not found.',404,'NOT_FOUND');
+  const team=mapTeam(db,teamRow,report); if(!team.isActive||!team.organizationActive) throw new AppError('Team or organization is inactive.',409,'TEAM_INACTIVE');
+  if(!team.eligible) throw new AppError(team.recommendationReason,409,'TEAM_INELIGIBLE'); if(team.requiresZoneConfirmation&&!body.confirmOutsideZone) throw new AppError(`${team.recommendationReason} Confirm explicitly to continue.`,409,'ZONE_CONFIRMATION_REQUIRED');
+  const collectorId=body.collectorId?Number(body.collectorId):(team.employees.find((employee)=>employee.id===team.leaderEmployeeId&&employee.available)?.id||team.employees.find((employee)=>employee.available)?.id); const worker=getWorkerProfile(db,collectorId);
+  if(!worker||!worker.isActive||!worker.eligible||!db.prepare('SELECT user_id FROM worker_profiles WHERE user_id=? AND team_id=?').get(collectorId,teamId)) throw new AppError('Select an available active employee in this team.',400,'INVALID_COLLECTOR');
+  if(report.issue_category==='hazardous_waste'&&(team.specialization!=='authorized_hazardous'||team.organizationType!=='municipality'||worker.workerRole!=='Authorized Waste Specialist')) throw new AppError('Hazardous waste can only be dispatched to an authorized municipal specialist.',409,'SPECIALIST_REQUIRED');
+  const instructions=typeof body.instructions==='string'?body.instructions.trim():''; const dueAt=body.dueAt?parseTNDateTime(String(body.dueAt)):null; if(body.dueAt&&!dueAt) throw new AppError('Provide a valid due date.',400,'VALIDATION_ERROR'); if(instructions.length>1500) throw new AppError('Dispatch instructions may be at most 1,500 characters.',400,'VALIDATION_ERROR');
+  const result=db.transaction(()=>{const current=db.prepare('SELECT * FROM waste_reports WHERE id=?').get(reportId); if(current.verification_status!=='verified'||!['under_review','assigned'].includes(current.status)) throw new AppError('Only verified reports awaiting or receiving assignment can be dispatched.',409,'INVALID_TRANSITION'); if(db.prepare('SELECT id FROM report_assignments WHERE report_id=? AND is_active=1').get(reportId)) throw new AppError('This report already has an active assignment.',409,'DUPLICATE_ASSIGNMENT'); const active=Number(db.prepare(`SELECT COUNT(*) n FROM report_assignments a JOIN waste_reports r ON r.id=a.report_id WHERE a.team_id=? AND a.is_active=1 AND r.status='assigned'`).get(teamId).n||0); if(active>=team.taskCapacity) throw new AppError('Team capacity has been reached.',409,'TEAM_AT_CAPACITY'); const now=new Date().toISOString();const code=generateAssignmentCode(reportId);const assignment=db.prepare(`INSERT INTO report_assignments(report_id,collector_id,assigned_by,reason,verification_code,is_active,created_at,team_id,organization_id,dispatch_instructions,due_at,acceptance_status,dispatched_at) VALUES(?,?,?,?,?,1,?,?,?,?,?,'pending',?)`).run(reportId,collectorId,req.user.id,instructions||null,code,now,teamId,team.organizationId,instructions||null,dueAt,now);db.prepare(`UPDATE waste_reports SET assigned_collector_id=?,assigned_by=?,assigned_at=?,collection_started_at=NULL,recollection_reason=NULL,status='assigned',updated_at=? WHERE id=?`).run(collectorId,req.user.id,now,now,reportId);db.prepare(`INSERT INTO report_status_history(report_id,from_status,to_status,action,note,performed_by) VALUES(?,?,'assigned','team_dispatched',?,?)`).run(reportId,current.status,`Dispatched to ${team.name} (${team.organizationName}) for pending acceptance.`,req.user.id);return Number(assignment.lastInsertRowid);})();
+  res.status(201).json({message:'Dispatch sent for team acceptance.',assignmentId:result,teamId,acceptanceStatus:'pending'});
+}catch(e){next(e);} };
+
+export const getDispatchQueue = (req,res,next) => { try {
+  const db=getDatabase();const rows=db.prepare(`SELECT r.id,r.category,r.issue_category,r.district,r.ward,r.status,r.priority_score,r.priority_level,r.priority_override_score,r.priority_override_level,r.created_at,r.assigned_collector_id,a.id assignment_id,a.team_id,a.acceptance_status,a.decline_reason,a.organization_id,t.name team_name,o.name organization_name,o.type organization_type
+    FROM waste_reports r LEFT JOIN report_assignments a ON a.id=(SELECT MAX(a2.id) FROM report_assignments a2 WHERE a2.report_id=r.id) LEFT JOIN workforce_teams t ON t.id=a.team_id LEFT JOIN organizations o ON o.id=a.organization_id
+    WHERE r.status NOT IN ('resolved','rejected','cancelled') ORDER BY CASE COALESCE(r.priority_override_level,r.priority_level) WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,r.created_at ASC`).all();
+  let queue=rows.map((row)=>({id:row.id,category:row.category,issueCategory:row.issue_category||null,zone:row.ward||row.district||'',status:row.status,priority:row.priority_override_level||row.priority_level,submittedAt:row.created_at,teamId:row.team_id||null,teamName:row.team_name||null,organizationName:row.organization_name||null,organizationType:row.organization_type||null,acceptanceStatus:row.acceptance_status||null,declineReason:row.decline_reason||null}));
+  const status=req.query.status; if(status==='unassigned') queue=queue.filter((row)=>!row.teamId);else if(status==='pending_acceptance')queue=queue.filter((row)=>row.acceptanceStatus==='pending');else if(status==='declined')queue=queue.filter((row)=>row.acceptanceStatus==='declined');else if(status==='in_progress')queue=queue.filter((row)=>row.status==='assigned'||row.status==='collected');else if(status==='awaiting_verification')queue=queue.filter((row)=>row.status==='collected');else if(status==='resolved')queue=db.prepare(`SELECT r.id,r.category,r.issue_category,r.district,r.ward,r.status,r.priority_level,r.created_at,a.team_id,t.name team_name,o.name organization_name,o.type organization_type,a.acceptance_status FROM waste_reports r LEFT JOIN report_assignments a ON a.id=(SELECT MAX(id) FROM report_assignments WHERE report_id=r.id) LEFT JOIN workforce_teams t ON t.id=a.team_id LEFT JOIN organizations o ON o.id=a.organization_id WHERE r.status='resolved' ORDER BY r.created_at`).all().map((row)=>({id:row.id,category:row.category,issueCategory:row.issue_category,zone:row.ward||row.district||'',status:row.status,priority:row.priority_level,submittedAt:row.created_at,teamId:row.team_id,teamName:row.team_name,organizationName:row.organization_name,organizationType:row.organization_type,acceptanceStatus:row.acceptance_status}));
+  res.json({queue});
+}catch(e){next(e);} };
+
+export const getWorkforceSummary = (req,res,next) => { try {
+  const db=getDatabase();const teams=allTeams(db);const employees=db.prepare("SELECT COUNT(*) n FROM worker_profiles p JOIN users u ON u.id=p.user_id WHERE p.is_active=1 AND u.status='active'").get().n;const dispatchCounts=db.prepare(`SELECT SUM(CASE WHEN a.acceptance_status='pending' AND a.is_active=1 AND r.status='assigned' THEN 1 ELSE 0 END) pending,SUM(CASE WHEN a.acceptance_status='declined' THEN 1 ELSE 0 END) declined,SUM(CASE WHEN a.is_active=1 AND a.acceptance_status='accepted' AND r.status='assigned' THEN 1 ELSE 0 END) active FROM report_assignments a JOIN waste_reports r ON r.id=a.report_id`).get();const completed=db.prepare("SELECT COUNT(*) n FROM report_assignments a JOIN waste_reports r ON r.id=a.report_id WHERE r.status IN ('collected','resolved')").get().n;
+  res.json({summary:{totalEmployees:Number(employees),totalTeams:teams.length,availableTeams:teams.filter(t=>t.availability==='available').length,busyTeams:teams.filter(t=>t.availability==='busy').length,pendingAcceptance:Number(dispatchCounts.pending||0),activeAssignments:Number(dispatchCounts.active||0),completedAssignments:Number(completed||0),declinedAssignments:Number(dispatchCounts.declined||0)},teams,zoneDistribution:db.prepare(`SELECT z.zone_name zone,COUNT(DISTINCT z.team_id) teams,COUNT(p.user_id) employees FROM team_coverage_zones z LEFT JOIN worker_profiles p ON p.team_id=z.team_id AND p.is_active=1 GROUP BY z.zone_name ORDER BY z.zone_name`).all()});
+}catch(e){next(e);} };
+
+export const getTeamAssignmentHistory=(req,res,next)=>{try{const teamId=Number(req.params.id);const db=getDatabase();if(!db.prepare('SELECT id FROM workforce_teams WHERE id=?').get(teamId))throw new AppError('Team not found.',404,'NOT_FOUND');const assignments=db.prepare(`SELECT a.id assignment_id,a.report_id,a.acceptance_status,a.created_at,a.accepted_at,a.declined_at,a.decline_reason,a.dispatch_instructions,r.category,r.issue_category,r.status,r.priority_override_level,r.priority_level FROM report_assignments a JOIN waste_reports r ON r.id=a.report_id WHERE a.team_id=? ORDER BY a.created_at DESC LIMIT 100`).all(teamId).map(row=>({assignmentId:row.assignment_id,reportId:row.report_id,issueCategory:row.issue_category,category:row.category,status:row.status,priority:row.priority_override_level||row.priority_level,acceptanceStatus:row.acceptance_status,dispatchedAt:row.created_at,acceptedAt:row.accepted_at,declinedAt:row.declined_at,declineReason:row.decline_reason,instructions:row.dispatch_instructions}));res.json({assignments});}catch(e){next(e);}};
+
+export const getTeamCoverageMap=(req,res,next)=>{try{const rows=getDatabase().prepare(`SELECT t.id team_id,t.name team_name,o.name organization_name,z.zone_name FROM workforce_teams t JOIN organizations o ON o.id=t.organization_id JOIN team_coverage_zones z ON z.team_id=t.id WHERE t.is_active=1 AND o.is_active=1 ORDER BY z.zone_name,t.name`).all();res.json({features:[],zones:rows.map(row=>({teamId:row.team_id,teamName:row.team_name,organizationName:row.organization_name,zone:row.zone_name}))});}catch(e){next(e);}};
+
+const listWorkers = (db) => db.prepare("SELECT id FROM users WHERE role='collector' ORDER BY full_name").all().map(({id})=>getWorkerProfile(db,id)).filter(Boolean);
+const shiftQuery = `SELECT s.*,u.full_name worker_name,p.district FROM worker_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN worker_profiles p ON p.user_id=u.id`;
+
+export const getAdminWorkforce = (_req,res,next)=>{try{const db=getDatabase();const workers=listWorkers(db);const now=new Date().toISOString();const shifts=db.prepare(`${shiftQuery} WHERE s.status='scheduled' AND s.ends_at>? ORDER BY s.starts_at LIMIT 12`).all(now).map(mapShift);const completedShifts=db.prepare(`${shiftQuery} WHERE s.status='completed' ORDER BY s.ends_at DESC LIMIT 10`).all().map(mapShift);const reports=db.prepare("SELECT COUNT(*) AS total,COUNT(CASE WHEN status='under_review' AND verification_status='verified' AND assigned_collector_id IS NULL THEN 1 END) AS unassigned FROM waste_reports WHERE status NOT IN ('resolved','rejected','cancelled')").get();res.json({timeZone:TN_TIME_ZONE,summary:{totalWorkers:workers.length,availableWorkers:workers.filter(w=>w.availability==='available'||w.availability==='on_duty').length,onDutyWorkers:workers.filter(w=>w.availability==='on_duty').length,atCapacityWorkers:workers.filter(w=>w.workloadBand==='at_capacity').length,unassignedTasks:Number(reports.unassigned||0),upcomingShifts:shifts.filter(s=>s.startsAt>now).length},workers,upcomingShifts:shifts,completedShifts});}catch(e){next(e);}};
+
+export const getAdminWorkers = (req,res,next)=>{try{const db=getDatabase();let workers=listWorkers(db);const {organizationId,district,zone,teamId,role,specialization,availability,search=''}=req.query;if(organizationId)workers=workers.filter(w=>String(w.organizationId)===String(organizationId));if(district||zone)workers=workers.filter(w=>w.district.toLowerCase()===String(zone||district).toLowerCase());if(teamId)workers=workers.filter(w=>String(w.teamId)===String(teamId));if(role)workers=workers.filter(w=>w.workerRole===role);if(specialization)workers=workers.filter(w=>w.specialization===specialization);if(availability)workers=workers.filter(w=>w.availability===availability);const q=String(search).toLowerCase().trim();if(q)workers=workers.filter(w=>`${w.fullName} ${w.email} ${w.district} ${w.employeeCode}`.toLowerCase().includes(q));res.json({workers});}catch(e){next(e);}};
+
+export const updateAdminWorker = (req,res,next)=>{try{
+  const db=getDatabase();const workerId=Number(req.params.id);const user=db.prepare("SELECT id,organization_id FROM users WHERE id=? AND role='collector'").get(workerId);
+  if(!user)throw new AppError('Employee not found.',404,'NOT_FOUND');
+  const body=req.body||{};const current=db.prepare('SELECT * FROM worker_profiles WHERE user_id=?').get(workerId);
+  const updatedFullName=body.fullName===undefined?null:String(body.fullName).trim();if(updatedFullName!==null&&(updatedFullName.length<3||updatedFullName.length>120))throw new AppError('Employee name must be between 3 and 120 characters.',400,'VALIDATION_ERROR');
+  const list=(value,previous)=>Array.isArray(value)?value.map(String):typeof value==='string'?value.split(',').map(x=>x.trim()).filter(Boolean):JSON.parse(previous||'[]');
+  const teamId=body.teamId===undefined?(current?.team_id??null):(body.teamId?Number(body.teamId):null);
+  const team=teamId?db.prepare('SELECT id,organization_id,primary_zone,specialization FROM workforce_teams WHERE id=?').get(teamId):null;
+  if(teamId&&!team)throw new AppError('Team not found.',400,'VALIDATION_ERROR');
+  const orgId=body.organizationId===undefined?(team?.organization_id??current?.organization_id??user.organization_id??null):(body.organizationId===null?null:Number(body.organizationId));
+  if(team&&orgId!==team.organization_id)throw new AppError('Employee and team must belong to the same organization.',409,'ORGANIZATION_MISMATCH');
+  const district=body.zone!==undefined?String(body.zone).trim()||null:body.district!==undefined?String(body.district).trim()||null:team?.primary_zone||current?.district||null;
+  const wards=JSON.stringify(body.wards===undefined?JSON.parse(current?.wards||'[]'):list(body.wards));const categories=JSON.stringify(body.supportedCategories===undefined?JSON.parse(current?.supported_categories||'[]'):list(body.supportedCategories));
+  const availability=body.availabilityStatus??current?.availability_status??'available';const cap=body.maxActiveTasks===undefined?Number(current?.max_active_tasks||3):Number(body.maxActiveTasks);
+  const workerRole=body.workerRole??current?.worker_role??'Collection Worker';const specialization=body.specialization??team?.specialization??current?.specialization??'general_collection';
+  if(!['available','on_duty','busy','off_duty','on_leave'].includes(availability)||!Number.isInteger(cap)||cap<1||cap>50||!EMPLOYEE_ROLES.includes(workerRole))throw new AppError('Invalid employee role, availability or task capacity.',400,'VALIDATION_ERROR');
+  const employeeCode=body.employeeCode===undefined?(current?.employee_code||`TH-${String(workerId).padStart(5,'0')}`):String(body.employeeCode).trim();
+  if(updatedFullName!==null)db.prepare('UPDATE users SET full_name=?,updated_at=? WHERE id=?').run(updatedFullName,new Date().toISOString(),workerId);
+  db.prepare(`INSERT INTO worker_profiles(user_id,organization_id,district,wards,supported_categories,availability_status,max_active_tasks,is_active,is_demo,team_id,employee_code,worker_role,specialization,updated_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET organization_id=excluded.organization_id,district=excluded.district,wards=excluded.wards,supported_categories=excluded.supported_categories,availability_status=excluded.availability_status,max_active_tasks=excluded.max_active_tasks,is_active=excluded.is_active,is_demo=excluded.is_demo,team_id=excluded.team_id,employee_code=excluded.employee_code,worker_role=excluded.worker_role,specialization=excluded.specialization,updated_at=excluded.updated_at`)
+    .run(workerId,orgId,district,wards,categories,availability,cap,body.isActive===undefined?(current?.is_active??1):(body.isActive?1:0),body.isDemo===undefined?(current?.is_demo??0):(body.isDemo?1:0),teamId,employeeCode,workerRole,specialization,new Date().toISOString());
+  if(current?.team_id&&(current.team_id!==teamId||workerRole!=='Team Leader'))db.prepare('UPDATE workforce_teams SET leader_employee_id=NULL,updated_at=? WHERE id=? AND leader_employee_id=?').run(new Date().toISOString(),current.team_id,workerId);
+  if(workerRole==='Team Leader'&&team)db.prepare('UPDATE workforce_teams SET leader_employee_id=?,updated_at=? WHERE id=?').run(workerId,new Date().toISOString(),teamId);
+  res.json({worker:getWorkerProfile(db,workerId)});
+}catch(e){if(e.code==='SQLITE_CONSTRAINT_UNIQUE')return next(new AppError('Employee code is already in use.',409,'DUPLICATE_EMPLOYEE'));next(e);}};
+
+export const getAdminShifts=(req,res,next)=>{try{const db=getDatabase();let query=`${shiftQuery} WHERE 1=1`;const args=[];if(req.query.workerId){query+=' AND s.worker_id=?';args.push(Number(req.query.workerId));}if(req.query.organizationId){query+=' AND s.organization_id=?';args.push(Number(req.query.organizationId));}if(req.query.from){query+=' AND s.ends_at>=?';args.push(req.query.from);}if(req.query.to){query+=' AND s.starts_at<=?';args.push(req.query.to);}query+=' ORDER BY s.starts_at';res.json({shifts:db.prepare(query).all(...args).map(mapShift),timeZone:TN_TIME_ZONE});}catch(e){next(e);}};
+
+export const createAdminShift=(req,res,next)=>{try{const db=getDatabase();const data=validateShiftInput(req.body||{});const worker=db.prepare("SELECT u.id,p.organization_id,p.is_active FROM users u LEFT JOIN worker_profiles p ON p.user_id=u.id WHERE u.id=? AND u.role='collector' AND u.status='active'").get(data.workerId);if(!worker||worker.is_active===0)throw new AppError('Select an active worker.',400,'INVALID_COLLECTOR');checkShiftOverlap(db,data);const now=new Date().toISOString();const result=db.prepare(`INSERT INTO worker_shifts(worker_id,organization_id,kind,starts_at,ends_at,status,note,created_by,created_at,updated_at) VALUES(?,?,?,?,?, 'scheduled',?,?,?,?)`).run(data.workerId,worker.organization_id??null,data.kind,data.startsAt,data.endsAt,data.note,req.user.id,now,now);res.status(201).json({shift:mapShift(db.prepare(`${shiftQuery} WHERE s.id=?`).get(result.lastInsertRowid))});}catch(e){next(e);}};
+
+export const updateAdminShift=(req,res,next)=>{try{const db=getDatabase();const id=Number(req.params.id);const existing=db.prepare('SELECT * FROM worker_shifts WHERE id=?').get(id);if(!existing)throw new AppError('Shift not found.',404,'NOT_FOUND');const data=validateShiftInput({...existing,workerId:req.body?.workerId??existing.worker_id,startsAt:req.body?.startsAt??existing.starts_at,endsAt:req.body?.endsAt??existing.ends_at,kind:req.body?.kind??existing.kind});const status=req.body?.status??existing.status;if(!['scheduled','completed','cancelled'].includes(status))throw new AppError('Invalid shift status.',400,'VALIDATION_ERROR');if(status==='completed'&&new Date(data.endsAt)>new Date())throw new AppError('A shift cannot be completed before it ends.',409,'INVALID_TRANSITION');const worker=db.prepare("SELECT u.id,p.organization_id,u.organization_id user_organization_id,p.is_active FROM users u LEFT JOIN worker_profiles p ON p.user_id=u.id WHERE u.id=? AND u.role='collector' AND u.status='active'").get(data.workerId);if(!worker||status==='scheduled'&&worker.is_active===0)throw new AppError('Select an active worker for a scheduled shift.',400,'INVALID_COLLECTOR');checkShiftOverlap(db,data,id);db.prepare('UPDATE worker_shifts SET worker_id=?,organization_id=?,kind=?,starts_at=?,ends_at=?,status=?,note=?,updated_at=? WHERE id=?').run(data.workerId,worker.organization_id??worker.user_organization_id??null,data.kind,data.startsAt,data.endsAt,status,req.body?.note??existing.note,new Date().toISOString(),id);res.json({shift:mapShift(db.prepare(`${shiftQuery} WHERE s.id=?`).get(id))});}catch(e){next(e);}};
+
+export const getCollectorSchedule=(req,res,next)=>{try{const db=getDatabase();const worker=getWorkerProfile(db,req.user.id);const now=new Date().toISOString();const shifts=db.prepare(`${shiftQuery} WHERE s.worker_id=? AND s.status='scheduled' AND s.ends_at>=? ORDER BY s.starts_at LIMIT 20`).all(req.user.id,now).map(mapShift);const completed=db.prepare(`${shiftQuery} WHERE s.worker_id=? AND s.status='completed' ORDER BY s.ends_at DESC LIMIT 10`).all(req.user.id).map(mapShift);const assignments=db.prepare(`SELECT r.id,r.status,r.recollection_reason,a.collected_at FROM report_assignments a JOIN waste_reports r ON r.id=a.report_id WHERE a.collector_id=? ORDER BY a.created_at DESC`).all(req.user.id);res.json({worker,upcomingShifts:shifts,completedShifts:completed,workload:{active:worker?.activeAssignments||0,completed:worker?.completedAssignments||0,recollections:worker?.recollectionTasks||0,completedToday:worker?.completedToday||0},recollectionTasks:assignments.filter(r=>r.recollection_reason&&r.status!=='resolved').map(r=>({reportId:r.id,status:r.status}))});}catch(e){next(e);}};
+
+export const getEligibleWorkersForReport=(db,report)=>listWorkers(db).map(w=>({...w,eligible:w.eligible&&(!w.supportedCategories.length||w.supportedCategories.includes(report.category))&&(!w.district||!report.district||w.district.toLowerCase()===report.district.toLowerCase())&&(!w.wards.length||!report.ward||w.wards.some(x=>String(x).toLowerCase()===String(report.ward).toLowerCase()))}));
+export { assertWorkerEligible };

@@ -1,138 +1,68 @@
-# EcoTrack
+# Thulir
 
-Smart waste collection and recycling management platform.
+**Report. Resolve. Renew.**
 
-> **Current Status:** Milestone 0 (Project Foundation) — clean, independently runnable frontend dashboard shell and backend Express + SQLite API ready for incremental feature milestones.
+Thulir is a waste reporting, collection coordination and drop-off discovery platform for a Tamil Nadu demonstration. The application retains its existing SQLite data, API paths and authentication. Some demonstration organisation profiles are simulated and are not government bodies, NGOs or partners.
 
-## Tech Stack
+## Stack and structure
 
-- **Frontend:** React 19, Vite, JavaScript, Tailwind CSS v4, Lucide React, Recharts (installed for upcoming analytics)
-- **Backend:** Node.js, Express.js, SQLite (`better-sqlite3`), `dotenv`, `cors`
-- **Maps (planned):** Leaflet + OpenStreetMap in a later milestone
+- Frontend: React, Vite, Tailwind CSS, Leaflet and OpenStreetMap
+- Backend: Node.js, Express and SQLite (`better-sqlite3`)
+- `frontend/`: citizen, admin, collector and organisation interfaces
+- `backend/`: APIs, database migrations, seed scripts and tests
 
-## Project Structure
-
-```text
-ecotrack/
-├── .gitignore
-├── README.md
-├── backend/
-│   ├── .env.example
-│   ├── package.json
-│   ├── data/                      # SQLite database files (gitignored)
-│   └── src/
-│       ├── app.js                 # Express app, middleware, routes, error handlers
-│       ├── server.js              # Entry point, DB init, graceful shutdown
-│       ├── config/env.js          # Environment configuration loader
-│       ├── db/
-│       │   ├── connection.js      # better-sqlite3 setup (WAL mode, FK ON)
-│       │   ├── schema.js          # Initial 5-table schema foundation
-│       │   └── index.js           # Schema init & database health check
-│       ├── middleware/
-│       │   ├── errorHandler.js    # Centralized error & 404 handlers
-│       │   └── requestLogger.js   # Clean HTTP request logging (dev only)
-│       ├── controllers/
-│       │   └── healthController.js
-│       └── routes/
-│           ├── healthRoutes.js
-│           └── index.js
-└── frontend/
-    ├── .env.example
-    ├── index.html
-    ├── package.json
-    ├── vite.config.js             # Includes /api proxy to localhost:5000
-    └── src/
-        ├── main.jsx
-        ├── App.jsx
-        ├── config/navigation.js   # Sidebar placeholders & sample card data
-        ├── services/api.js        # Backend API client (health check)
-        ├── styles/index.css       # Tailwind v4 + Forest/Emerald theme tokens
-        ├── components/
-        │   ├── common/            # Logo, StatusBadge, ApiStatusCard
-        │   └── dashboard/         # StatCard, ActivityFeed, PlaceholderPanel
-        ├── layouts/               # DashboardLayout, Sidebar, Topbar
-        └── pages/                 # OverviewPage
-```
-
-## Initial Database Schema
-
-SQLite runs with `PRAGMA journal_mode = WAL;` and `PRAGMA foreign_keys = ON;`.
-
-Tables created on startup (foundation only, no business logic yet):
-- `users`
-- `facilities`
-- `waste_reports`
-- `collection_records`
-- `notifications`
-
-## Setup & Running Locally
-
-Frontend and backend run independently in two terminals.
-
-### 1. Backend
+## Run locally
 
 ```bash
 cd backend
-cp .env.example .env   # if not already created
+cp .env.example .env
 npm install
-npm install-scripts approve better-sqlite3 && npm rebuild better-sqlite3  # if npm blocks native install scripts
-npm run seed:staff     # provisions demo Admin and Collector accounts
-npm run dev            # starts on http://localhost:5000
+npm run seed:staff
+npm run seed:organizations
+npm run dev
 ```
 
-Verify health:
-
-```bash
-curl http://localhost:5000/api/health
-```
-
-### Demo staff accounts (M1)
-
-Provisioned via `npm run seed:staff` (override defaults using `STAFF_ADMIN_*` / `STAFF_COLLECTOR_*` env vars):
-- **Admin:** `admin@ecotrack.local` / `AdminDemo123!`
-- **Collector:** `collector@ecotrack.local` / `CollectorDemo123!`
-
-Public registration (`POST /api/auth/register`) is restricted to **citizen** accounts only.
-
-### 2. Frontend
+In another terminal:
 
 ```bash
 cd frontend
-cp .env.example .env   # if not already created
+cp .env.example .env
 npm install
-npm run dev            # starts on http://localhost:5173
+npm run dev
 ```
 
-Production build:
+The backend listens on port 5000 and the Vite frontend on port 5173 by default. Run a production frontend build with `cd frontend && npm run build`.
 
-```bash
-cd frontend
-npm run build
-```
+## Drop-off site map demo
 
-## Environment Variables
+The public API only recommends sites with verified coordinates and confirmed public access. The current local database has no such site records, so normal mode correctly shows no public pins. Seed the separate, clearly unverified Tamil Nadu map examples with `cd backend && npm run seed:facilities:tn-demo`, then open **Drop-off Sites** and turn on **Hackathon demo mode**. This adds one approximate district-headquarters map point for each of Tamil Nadu's 38 districts. Demo rows remain excluded from normal mode and public recommendations.
 
-### `backend/.env`
-| Variable | Default | Description |
-| --- | --- | --- |
-| `NODE_ENV` | `development` | Runtime mode (`development` / `production`) |
-| `PORT` | `5000` | Express server port |
-| `APP_NAME` | `EcoTrack` | Application name reported by `/api/health` |
-| `CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated allowed browser origins |
-| `DB_PATH` | `./data/ecotrack.db` | SQLite database file path |
+## Demonstration accounts
 
-### `frontend/.env`
-| Variable | Default | Description |
-| --- | --- | --- |
-| `VITE_API_BASE_URL` | `http://localhost:5000` | Base URL for backend API calls (leave empty to use Vite's `/api` proxy) |
-| `VITE_APP_NAME` | `EcoTrack` | Display application name |
+The staff seed provisions an admin and collector. Defaults are `admin@ecotrack.local` / `AdminDemo123!` and `collector@ecotrack.local` / `CollectorDemo123!`; override them with the `STAFF_ADMIN_*` and `STAFF_COLLECTOR_*` environment variables. Existing email addresses are retained for compatibility. The public Admin Portal is `/#/admin` (local Vite: `http://localhost:5173/#/admin`).
 
-## Milestone 0 Scope Boundaries
+For a fresh development administrator with your own credentials, use `npm run seed:admin` from `backend/` after setting `ADMIN_SEED_EMAIL`, `ADMIN_SEED_PASSWORD` (12+ characters), and optionally `ADMIN_SEED_NAME`. This development-only command refuses production mode and never overwrites an existing email. New Admin Portal registrations stay pending until an existing administrator approves them.
 
-Not implemented yet by design:
-- Authentication & user registration
-- Citizen waste reporting workflows
-- Collector assignment & QR verification
-- Real notifications & advanced analytics
-- External municipal integrations
-# EcoTrack
+## Organisation registry
+
+Admins manage municipality and NGO profiles in **Admin → Organisations**. Profiles contain district and ward coverage, service districts, accepted waste categories, hours, availability, map coordinates, verification and activation state. The registry map is interactive. Demo seed data covers Karur, Tiruchirappalli, Coimbatore, Chennai, Erode, Namakkal, Salem and Madurai; each simulated entry is marked as a demo and is not a real partner.
+
+Organisation routes:
+
+- `GET /api/admin/organizations` — list profiles (admin)
+- `POST /api/admin/organizations` — create profile (admin)
+- `PATCH /api/admin/organizations/:id` — update, verify or activate profile (admin)
+- `GET /api/admin/reports/:id/recommendations` — jurisdiction-first municipality and category-compatible NGO recommendations (admin)
+- `GET /api/organization/requests` and `PATCH /api/organization/requests/:id` — existing authorised organisation request workflow
+
+Recommendation ranking prioritises configured GeoJSON boundaries, then explicit district/ward matches, then approximate distance. Reports currently store GPS and address but not structured district/ward fields; profiles without polygon boundaries may therefore receive an approximate radius recommendation until report location metadata or authoritative boundaries are configured.
+
+## Environment
+
+Backend `.env`: `PORT`, `APP_NAME` (default `Thulir`), `CORS_ORIGINS`, `DB_PATH`, session settings and optional staff seed values.
+
+Frontend `.env`: `VITE_API_BASE_URL` (leave blank to use the Vite `/api` proxy) and `VITE_APP_NAME` (default `Thulir`).
+
+## Data and workflow notes
+
+The database uses additive migrations so existing report, assignment, collector and QR records are preserved. Public registration remains citizen-only. No external municipal or NGO dispatch integration is configured, and worker scheduling is not implemented.

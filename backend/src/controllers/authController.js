@@ -118,9 +118,12 @@ export const login = (req, res, next) => {
     const db = getDatabase();
     const user = db
       .prepare(
-        `SELECT id, full_name, email, password_hash, role, status, created_at
-         FROM users
-         WHERE email = ? COLLATE NOCASE`
+        `SELECT u.id, u.full_name, u.email, u.password_hash, u.role, u.organization_id,
+                u.status, u.created_at,
+                o.name AS organization_name, o.type AS organization_type
+         FROM users u
+         LEFT JOIN organizations o ON o.id = u.organization_id
+         WHERE u.email = ? COLLATE NOCASE`
       )
       .get(rawEmail);
 
@@ -146,6 +149,41 @@ export const login = (req, res, next) => {
   } catch (error) {
     next(error);
   }
+};
+
+export const loginAdmin = (req, res, next) => {
+  try {
+    const rawEmail = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const rawPassword = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!rawEmail || !rawPassword) throw new AppError('Please enter both your email and password.', 400, 'VALIDATION_ERROR');
+    const user = getDatabase().prepare(`SELECT id, full_name, email, password_hash, role, organization_id, status, created_at FROM users WHERE email = ? COLLATE NOCASE`).get(rawEmail);
+    if (!user || user.role !== 'admin' || !verifyPassword(rawPassword, user.password_hash)) {
+      throw new AppError('Invalid administrator email or password.', 401, 'INVALID_CREDENTIALS');
+    }
+    if (user.status !== 'active') throw new AppError('This account is currently inactive. Please contact an administrator.', 403, 'ACCOUNT_INACTIVE');
+    const { token, expiresAt } = createSession(user.id);
+    setSessionCookie(res, token, expiresAt);
+    res.status(200).json({ message: 'Signed in successfully.', user: toPublicUser(user) });
+  } catch (error) { next(error); }
+};
+
+export const requestAdminAccount = (req, res, next) => {
+  try {
+    const fullName = typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const confirmPassword = typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+    if (fullName.length < 2) throw new AppError('Please enter your full name (at least 2 characters).', 400, 'VALIDATION_ERROR');
+    if (!EMAIL_PATTERN.test(email)) throw new AppError('Please enter a valid email address.', 400, 'VALIDATION_ERROR');
+    if (password.length < MIN_PASSWORD_LENGTH) throw new AppError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters long.`, 400, 'VALIDATION_ERROR');
+    if (password !== confirmPassword) throw new AppError('Passwords do not match.', 400, 'PASSWORD_MISMATCH');
+    const db = getDatabase();
+    if (db.prepare('SELECT id FROM users WHERE email = ? COLLATE NOCASE').get(email) || db.prepare("SELECT id FROM admin_account_requests WHERE email = ? COLLATE NOCASE AND status = 'pending'").get(email)) {
+      throw new AppError('An account or pending request with this email already exists.', 409, 'EMAIL_TAKEN');
+    }
+    db.prepare("INSERT INTO admin_account_requests (full_name, email, password_hash) VALUES (?, ?, ?)").run(fullName, email, hashPassword(password));
+    res.status(201).json({ message: 'Your administrator account request is pending approval.' });
+  } catch (error) { next(error); }
 };
 
 export const logout = (req, res, next) => {

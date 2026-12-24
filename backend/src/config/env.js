@@ -39,10 +39,14 @@ export const env = Object.freeze({
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production',
   port: parsePort(process.env.PORT, 5000),
-  appName: process.env.APP_NAME || 'EcoTrack',
+  appName: process.env.APP_NAME || 'Thulir',
   corsOrigins: parseOrigins(process.env.CORS_ORIGINS),
   dbPath: resolveBackendPath(process.env.DB_PATH, path.join('data', 'ecotrack.db')),
   uploadsDir: resolveBackendPath(process.env.UPLOADS_DIR, 'uploads'),
+  imageAuthenticityProviderModule: process.env.IMAGE_AUTHENTICITY_PROVIDER_MODULE
+    ? resolveBackendPath(process.env.IMAGE_AUTHENTICITY_PROVIDER_MODULE, '')
+    : null,
+  imageAuthenticityTimeoutMs: parsePositiveInt(process.env.IMAGE_AUTHENTICITY_TIMEOUT_MS, 5000),
   sessionCookieName: process.env.SESSION_COOKIE_NAME || 'ecotrack_session',
   sessionTtlHours: parsePositiveInt(process.env.SESSION_TTL_HOURS, 24),
 });

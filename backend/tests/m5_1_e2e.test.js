@@ -86,6 +86,42 @@ describe('M5.1 Functional Completion — Drop-off Sites, Admin Access & E2E Flow
     citizenCookie = cookieOf(res);
   });
 
+  it('supports admin organisation registry create, verification, activation and listing', async () => {
+    const denied = await fetch(`${base}/api/admin/organizations`, {
+      method: 'POST', headers: { Cookie: citizenCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name:'Untrusted Org', type:'ngo', latitude:11, longitude:78 }),
+    });
+    assert.equal(denied.status, 403);
+    const created = await fetch(`${base}/api/admin/organizations`, {
+      method: 'POST', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name:'Simulated Karur NGO (Demo)', type:'ngo', latitude:10.96, longitude:78.07, district:'Karur', wards:['Ward 1'], serviceDistricts:['Karur'], supportedCategories:['Plastic Waste'], availability:'available', verificationStatus:'demo', isActive:true, isDemo:true }),
+    });
+    assert.equal(created.status, 201);
+    const profile = (await created.json()).organization;
+    assert.equal(profile.isDemo, true);
+    assert.deepEqual(profile.serviceDistricts, ['Karur']);
+    const updated = await fetch(`${base}/api/admin/organizations/${profile.id}`, {
+      method: 'PATCH', headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ availability:'busy', verificationStatus:'verified', isDemo:false }),
+    });
+    assert.equal(updated.status, 200);
+    const listed = await (await fetch(`${base}/api/admin/organizations`, { headers:{Cookie:adminCookie} })).json();
+    assert.equal(listed.organizations.find((item)=>item.id===profile.id).verificationStatus, 'verified');
+  });
+
+  it('manages worker profiles and shifts with overlap checks and collector-only schedule access', async () => {
+    assert.equal((await fetch(`${base}/api/admin/workforce`,{headers:{Cookie:collectorCookie}})).status,403);
+    const profileRes=await fetch(`${base}/api/admin/workers/${collectorId}`,{method:'PATCH',headers:{Cookie:adminCookie,'Content-Type':'application/json'},body:JSON.stringify({district:'Karur',wards:['Ward 1'],supportedCategories:['Plastic Waste'],availabilityStatus:'available',maxActiveTasks:2,isActive:true})});
+    assert.equal(profileRes.status,200);
+    const created=await fetch(`${base}/api/admin/shifts`,{method:'POST',headers:{Cookie:adminCookie,'Content-Type':'application/json'},body:JSON.stringify({workerId:collectorId,startsAt:'2030-01-05T09:00',endsAt:'2030-01-05T17:00',kind:'shift'})});
+    assert.equal(created.status,201);
+    const overlap=await fetch(`${base}/api/admin/shifts`,{method:'POST',headers:{Cookie:adminCookie,'Content-Type':'application/json'},body:JSON.stringify({workerId:collectorId,startsAt:'2030-01-05T16:00',endsAt:'2030-01-05T20:00',kind:'shift'})});
+    assert.equal(overlap.status,409);
+    const schedule=await (await fetch(`${base}/api/collector/schedule`,{headers:{Cookie:collectorCookie}})).json();
+    assert.equal(schedule.upcomingShifts.length,1);
+    assert.equal(schedule.worker.district,'Karur');
+  });
+
   it('supports public drop-off sites browsing/filtering and admin CRUD + deactivation', async () => {
     // Non-admins blocked from admin facility management
     assert.equal((await fetch(`${base}/api/admin/facilities`)).status, 401);
@@ -107,10 +143,22 @@ describe('M5.1 Functional Completion — Drop-off Sites, Admin Access & E2E Flow
         acceptedMaterials: ['Plastic Waste', 'Electronic Waste'],
         openingHours: 'Mon–Sat, 9 AM – 5 PM',
         status: 'operational',
+        publicDropoff: true,
+        verificationStatus: 'verified',
       }),
     });
     assert.equal(res.status, 201);
-    const siteId = (await res.json()).facility.id;
+    const createdSite = (await res.json()).facility;
+    const siteId = createdSite.id;
+    assert.equal(createdSite.approvalStatus, 'pending');
+    res = await fetch(`${base}/api/facilities`);
+    assert.equal((await res.json()).facilities.length, 0);
+    res = await fetch(`${base}/api/admin/facilities/${siteId}`, {
+      method: 'PATCH',
+      headers: { Cookie: adminCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approvalStatus: 'approved' }),
+    });
+    assert.equal(res.status, 200);
 
     // Citizen can browse and filter by accepted material
     res = await fetch(`${base}/api/facilities?material=${encodeURIComponent('Plastic Waste')}`);
@@ -152,6 +200,8 @@ describe('M5.1 Functional Completion — Drop-off Sites, Admin Access & E2E Flow
     fd.append('description', 'Overflowing plastic bin near civic center.');
     fd.append('latitude', '28.6139');
     fd.append('longitude', '77.209');
+    fd.append('district', 'Karur');
+    fd.append('ward', 'Ward 1');
     fd.append('image', new Blob([pngBytes], { type: 'image/png' }), 'before.png');
     let res = await fetch(`${base}/api/reports`, {
       method: 'POST',
@@ -160,6 +210,17 @@ describe('M5.1 Functional Completion — Drop-off Sites, Admin Access & E2E Flow
     });
     assert.equal(res.status, 201);
     const reportId = (await res.json()).report.id;
+    const overrideResponse=await fetch(`${base}/api/admin/reports/${reportId}/priority/override`,{method:'POST',headers:{Cookie:adminCookie,'Content-Type':'application/json'},body:JSON.stringify({overrideLevel:'high',overrideScore:63,reason:'Admin review prioritised this reported location.'})});
+    assert.equal(overrideResponse.status,200);const overridden=(await overrideResponse.json()).report;assert.equal(overridden.priority.overrideScore,63);assert.equal(overridden.priority.overrideReason,'Admin review prioritised this reported location.');assert.ok(overridden.statusHistory.some(item=>item.action==='priority_overridden'));
+    const recommendationResponse = await fetch(`${base}/api/admin/reports/${reportId}/recommendations`, { headers:{Cookie:adminCookie} });
+    assert.equal(recommendationResponse.status, 200);
+    const recommendations = await recommendationResponse.json();
+    assert.ok(recommendations.organizations.ngos.some((org)=>org.name==='Simulated Karur NGO (Demo)' && org.wardMatch));
+    const duplicateFd=new FormData();duplicateFd.append('category','Plastic Waste');duplicateFd.append('description','Another report at the same plastic waste location.');duplicateFd.append('latitude','28.6140');duplicateFd.append('longitude','77.2091');duplicateFd.append('district','Karur');duplicateFd.append('ward','Ward 1');duplicateFd.append('image',new Blob([pngBytes],{type:'image/png'}),'duplicate.png');
+    const duplicateCreate=await fetch(`${base}/api/reports`,{method:'POST',headers:{Cookie:citizenCookie},body:duplicateFd});assert.equal(duplicateCreate.status,201);const duplicateId=(await duplicateCreate.json()).report.id;
+    const suggestionRes=await fetch(`${base}/api/admin/reports/${reportId}/duplicates`,{headers:{Cookie:adminCookie}});const suggestions=(await suggestionRes.json()).suggestions;assert.ok(suggestions.some(x=>x.reportId===duplicateId));
+    assert.equal((await fetch(`${base}/api/admin/reports/${reportId}/duplicates/${duplicateId}`,{method:'POST',headers:{Cookie:adminCookie,'Content-Type':'application/json'},body:JSON.stringify({action:'mark'})})).status,200);
+    assert.equal((await fetch(`${base}/api/admin/reports/${reportId}/duplicates/${duplicateId}`,{method:'POST',headers:{Cookie:adminCookie,'Content-Type':'application/json'},body:JSON.stringify({action:'dismiss'})})).status,200);
 
     // 2. Admin reviews & accepts (verifies) report
     res = await fetch(`${base}/api/admin/reports/${reportId}/review`, {
@@ -184,6 +245,10 @@ describe('M5.1 Functional Completion — Drop-off Sites, Admin Access & E2E Flow
     assert.equal(res.status, 200);
     const qrCode = (await res.json()).report.assignmentQr.code;
     assert.ok(qrCode);
+    await fetch(`${base}/api/admin/workers/${collectorId}`,{method:'PATCH',headers:{Cookie:adminCookie,'Content-Type':'application/json'},body:JSON.stringify({maxActiveTasks:1})});
+    const capacityWorkers=await (await fetch(`${base}/api/admin/workers?availability=busy`,{headers:{Cookie:adminCookie}})).json();
+    assert.equal(capacityWorkers.workers.find(w=>w.id===collectorId)?.eligible,false);
+    await fetch(`${base}/api/admin/workers/${collectorId}`,{method:'PATCH',headers:{Cookie:adminCookie,'Content-Type':'application/json'},body:JSON.stringify({maxActiveTasks:2})});
 
     // 4. Collector verifies QR & starts collection
     res = await fetch(`${base}/api/collector/tasks/${reportId}/verify-reference`, {
@@ -230,6 +295,12 @@ describe('M5.1 Functional Completion — Drop-off Sites, Admin Access & E2E Flow
     assert.ok(!citizenText.includes('PRIVATE_FIELD_NOTE'));
     assert.ok(!citizenText.includes(qrCode));
 
+    const dashboardRes = await fetch(`${base}/api/admin/dashboard`, { headers: { Cookie: adminCookie } });
+    assert.equal(dashboardRes.status, 200);
+    const dashboard = await dashboardRes.json();
+    assert.equal(dashboard.summary.resolvedReports, 1);
+    assert.equal(dashboard.summary.assignedReports, 0);
+
     // 8. M5 analytics reflects actual resolved report without exposing private data
     res = await fetch(`${base}/api/admin/analytics`, {
       headers: { Cookie: adminCookie },
@@ -237,9 +308,10 @@ describe('M5.1 Functional Completion — Drop-off Sites, Admin Access & E2E Flow
     assert.equal(res.status, 200);
     const analyticsText = await res.text();
     const analytics = JSON.parse(analyticsText);
-    assert.equal(analytics.summary.totalReports, 1);
+    assert.equal(analytics.summary.totalReports, 2);
     assert.equal(analytics.summary.resolvedReports, 1);
-    assert.equal(analytics.summary.resolutionRate, 100);
+    assert.equal(analytics.summary.resolutionRate, 50);
+    assert.equal(analytics.issueIntelligence.potentialDuplicatePairs, 0);
     assert.ok(!analyticsText.includes('PRIVATE_FIELD_NOTE'));
     assert.ok(!analyticsText.includes(qrCode));
   });

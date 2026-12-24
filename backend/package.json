@@ -2,14 +2,20 @@
   "name": "ecotrack-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "EcoTrack REST API server (Milestone 0 foundation)",
+  "description": "Thulir REST API server",
   "type": "module",
   "main": "src/server.js",
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
     "seed:staff": "node src/db/seedStaff.js",
-    "seed:facilities": "node src/db/seedFacilities.js"
+    "seed:admin": "node src/db/seedAdmin.js",
+    "seed:facilities": "node src/db/seedFacilities.js",
+    "seed:facilities:tn-demo": "node src/db/seedDropoffDemo.js",
+    "seed:organizations": "node src/db/seedOrganizations.js",
+    "seed:m23": "node src/db/seedM23.js",
+    "seed:tnpcb-directory": "node src/db/seedTNPCBDirectory.js",
+    "seed:workforce": "node src/db/seedWorkforce.js"
   },
   "dependencies": {
     "better-sqlite3": "^12.4.1",

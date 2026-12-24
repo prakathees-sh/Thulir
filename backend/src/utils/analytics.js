@@ -30,14 +30,25 @@ const getIsoWeekKey = (isoString) => {
   return utc.toISOString().slice(0, 10);
 };
 
-export const enrichReportWithLivePriority = (row, allRows, now = new Date()) => {
+export const enrichReportWithLivePriority = (row, allRows, now = new Date(), facilities = []) => {
   const nearbyCount = countNearbyUnresolved(row, allRows, PRIORITY_CONFIG.nearbyRadiusKm);
+  const repeatedReportCount = allRows.filter((other) => other.id !== row.id && other.category === row.category && other.status !== 'rejected' && other.created_at && Math.abs(new Date(other.created_at)-new Date(row.created_at)) <= 30*86400000 && Number.isFinite(Number(other.latitude)) && Number.isFinite(Number(other.longitude)) && haversineKm(Number(row.latitude),Number(row.longitude),Number(other.latitude),Number(other.longitude)) <= PRIORITY_CONFIG.repeatedLocationRadiusKm).length;
+  const nearPublicLocation = facilities.some((facility) => {
+    if(facility.status!=='operational'||facility.is_active!==1||facility.approval_status!=='approved'||facility.public_dropoff!==1||facility.verification_status!=='verified') return false;
+    let accepted=[];try{accepted=JSON.parse(facility.accepted_materials||'[]')}catch{}
+    return accepted.includes(row.category)&&Number.isFinite(Number(facility.latitude))&&haversineKm(Number(row.latitude),Number(row.longitude),Number(facility.latitude),Number(facility.longitude))<=PRIORITY_CONFIG.publicLocationRadiusKm;
+  });
   const recalculated = calculatePriority({
     category: row.category,
+    issueCategoryPriority: row.issue_category ? ({overflowing_dustbin:'medium',illegal_dumping:'high',recyclable_accumulation:'medium',organic_accumulation:'medium',public_littering:'low',hazardous_waste:'critical'}[row.issue_category]||null) : null,
+    estimatedWeightKg: row.estimated_weight_kg,
     createdAt: row.created_at,
     severityLevel: row.severity_level || 'unassessed',
+    reportedSeverityLevel: row.reported_severity || 'unassessed',
     nearSensitiveLocation: Boolean(row.near_sensitive_location),
     nearbyUnresolvedCount: nearbyCount,
+    repeatedReportCount,
+    nearPublicLocation,
     now,
   });
 
@@ -196,12 +207,20 @@ export const computeHotspotClusters = (
     const clusterScore = Math.max(maxScore, avgScore);
 
     const categorySet = [...new Set(members.map((m) => m.category))];
+    const categoryCounts=new Map();for(const member of members)categoryCounts.set(member.category,(categoryCounts.get(member.category)||0)+1);
+    const dominantCategory=[...categoryCounts.entries()].sort((a,b)=>b[1]-a[1]||String(a[0]).localeCompare(String(b[0])))[0]?.[0]||null;
+    const oldestUnresolvedAt=members.map((m)=>m.created_at).filter(Boolean).sort()[0]||null;
 
     clusters.push({
       id: `hotspot-${clusters.length + 1}`,
       latitude: Number(avgLat.toFixed(6)),
       longitude: Number(avgLng.toFixed(6)),
       reportCount: members.length,
+      unresolvedCount: members.length,
+      averagePriority: avgScore,
+      highestPriority: maxScore,
+      oldestUnresolvedAt,
+      dominantCategory,
       priorityScore: clusterScore,
       priorityLevel: getPriorityLevelForScore(clusterScore),
       categories: categorySet,

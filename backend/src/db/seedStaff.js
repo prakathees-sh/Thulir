@@ -3,7 +3,7 @@ import { hashPassword } from '../utils/auth.js';
 
 const accountsToSeed = [
   {
-    fullName: process.env.STAFF_ADMIN_NAME || 'EcoTrack Admin',
+    fullName: process.env.STAFF_ADMIN_NAME || 'Thulir Admin',
     email: (process.env.STAFF_ADMIN_EMAIL || 'admin@ecotrack.local').trim().toLowerCase(),
     password: process.env.STAFF_ADMIN_PASSWORD || 'AdminDemo123!',
     role: 'admin',

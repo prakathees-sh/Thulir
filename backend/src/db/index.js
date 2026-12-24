@@ -2,7 +2,11 @@ import { getDatabase, closeDatabase } from './connection.js';
 import {
   migrateFacilitiesColumns,
   migrateM4Columns,
+  migrateM7Columns,
   migrateWasteReportsTable,
+  migrateOrganizationRegistryColumns,
+  migrateM23Tables,
+  migrateWorkforceTeamsAndDispatch,
 } from './migrations.js';
 import { SCHEMA_STATEMENTS, EXPECTED_TABLES } from './schema.js';
 
@@ -23,6 +27,10 @@ export const initializeDatabase = () => {
   migrateWasteReportsTable(db);
   migrateM4Columns(db);
   migrateFacilitiesColumns(db);
+  migrateM7Columns(db);
+  migrateOrganizationRegistryColumns(db);
+  migrateM23Tables(db);
+  migrateWorkforceTeamsAndDispatch(db);
 
   const applyIndexes = db.transaction(() => {
     for (const statement of indexStatements) {

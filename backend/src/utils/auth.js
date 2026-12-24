@@ -40,6 +40,9 @@ export const toPublicUser = (row) => ({
   fullName: row.full_name,
   email: row.email,
   role: row.role,
+  organizationId: row.organization_id ?? null,
+  organizationName: row.organization_name ?? null,
+  organizationType: row.organization_type ?? null,
   status: row.status,
   createdAt: row.created_at,
 });

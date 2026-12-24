@@ -39,19 +39,21 @@ describe('Smart Priority Scoring Engine (M5)', () => {
       severityLevel: 'severe',
       nearSensitiveLocation: true,
       nearbyUnresolvedCount: 6,
+      repeatedReportCount: 2,
+      nearPublicLocation: true,
       now: fixedNow,
     });
-    assert.equal(critical.score, 100); // 30 + 20 + 25 + 15 + 10
+    assert.equal(critical.score, 100); // raw score is capped after all seven explainable factors
     assert.equal(critical.level, 'critical');
-    assert.equal(critical.factors.length, 5);
+    assert.equal(critical.factors.length, 7);
 
     assert.equal(getPriorityLevelForScore(0), 'low');
-    assert.equal(getPriorityLevelForScore(29), 'low');
-    assert.equal(getPriorityLevelForScore(30), 'medium');
-    assert.equal(getPriorityLevelForScore(59), 'medium');
-    assert.equal(getPriorityLevelForScore(60), 'high');
-    assert.equal(getPriorityLevelForScore(79), 'high');
-    assert.equal(getPriorityLevelForScore(80), 'critical');
+    assert.equal(getPriorityLevelForScore(24), 'low');
+    assert.equal(getPriorityLevelForScore(25), 'medium');
+    assert.equal(getPriorityLevelForScore(49), 'medium');
+    assert.equal(getPriorityLevelForScore(50), 'high');
+    assert.equal(getPriorityLevelForScore(74), 'high');
+    assert.equal(getPriorityLevelForScore(75), 'critical');
     assert.equal(getPriorityLevelForScore(150), 'critical');
   });
 

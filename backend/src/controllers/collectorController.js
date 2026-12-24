@@ -2,6 +2,7 @@ import { getDatabase } from '../db/index.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { removeUploadedFileQuietly } from '../middleware/uploadMiddleware.js';
 import { getEffectivePriority } from '../utils/priorityEngine.js';
+import { getWorkerProfile, mapShift } from '../utils/workforce.js';
 import { safeCompareCodes } from '../utils/qrCode.js';
 
 const parseReportId = (raw) => {
@@ -24,7 +25,9 @@ const TASK_SELECT = `
   SELECT
     r.id,
     r.category,
+    r.issue_category,
     r.description,
+    r.address,
     r.latitude,
     r.longitude,
     r.image_path,
@@ -52,11 +55,21 @@ const TASK_SELECT = `
     a.collection_started_at AS assignment_started_at,
     a.collected_at AS assignment_collected_at,
     a.proof_image_path AS assignment_proof_path,
-    a.collection_notes AS assignment_notes
+    a.collection_notes AS assignment_notes,
+    a.reason AS assignment_reason
+    ,a.acceptance_status AS acceptance_status,
+    a.team_id AS assignment_team_id,
+    team.name AS team_name,
+    organization.name AS organization_name,
+    a.dispatch_instructions,
+    a.due_at,
+    a.decline_reason
   FROM waste_reports r
   LEFT JOIN users assigner ON assigner.id = r.assigned_by
   LEFT JOIN report_assignments a
     ON a.report_id = r.id AND a.collector_id = r.assigned_collector_id AND a.is_active = 1
+  LEFT JOIN workforce_teams team ON team.id = a.team_id
+  LEFT JOIN organizations organization ON organization.id = a.organization_id
 `;
 
 const mapTask = (row) => {
@@ -64,7 +77,16 @@ const mapTask = (row) => {
   return {
     id: row.id,
     category: row.category,
+    issueCategory: row.issue_category || null,
     description: row.description,
+    address: row.address || null,
+    instructions: row.assignment_reason || null,
+    teamId: row.assignment_team_id || null,
+    teamName: row.team_name || null,
+    organizationName: row.organization_name || null,
+    acceptanceStatus: row.acceptance_status || 'accepted',
+    dueAt: row.due_at || null,
+    declineReason: row.decline_reason || null,
     latitude: row.latitude,
     longitude: row.longitude,
     imagePath: row.image_path,
@@ -149,8 +171,14 @@ export const getCollectorDashboard = (req, res, next) => {
       .sort((a, b) => (b.assignedAt || '').localeCompare(a.assignedAt || '') || b.id - a.id)
       .slice(0, 6);
 
+    const worker=getWorkerProfile(db,req.user.id);
+    const upcomingShifts=db.prepare(`SELECT s.*,u.full_name worker_name,p.district FROM worker_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN worker_profiles p ON p.user_id=u.id WHERE s.worker_id=? AND s.status='scheduled' AND s.ends_at>=? ORDER BY s.starts_at LIMIT 10`).all(req.user.id,new Date().toISOString()).map(mapShift);
+    const completedShifts=db.prepare(`SELECT s.*,u.full_name worker_name,p.district FROM worker_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN worker_profiles p ON p.user_id=u.id WHERE s.worker_id=? AND s.status='completed' ORDER BY s.ends_at DESC LIMIT 5`).all(req.user.id).map(mapShift);
+
     res.status(200).json({
       summary,
+      worker,
+      schedule:{upcoming:upcomingShifts,completed:completedShifts},
       tasks,
       recentAssignments,
     });
@@ -208,9 +236,11 @@ export const verifyAssignmentReference = (req, res, next) => {
       );
     }
 
+    if (row.acceptance_status === 'pending') throw new AppError('Accept the team dispatch before verifying its assignment reference.', 409, 'ACCEPTANCE_REQUIRED');
+
     const activeAssignment = db
       .prepare(
-        `SELECT id, verification_code, verified_by_collector_at
+        `SELECT id, verification_code, verified_by_collector_at, expires_at, invalidated_at
          FROM report_assignments
          WHERE report_id = ? AND collector_id = ? AND is_active = 1
          ORDER BY id DESC
@@ -218,11 +248,17 @@ export const verifyAssignmentReference = (req, res, next) => {
       )
       .get(reportId, req.user.id);
 
-    if (!activeAssignment || !activeAssignment.verification_code) {
+    if (!activeAssignment || !activeAssignment.verification_code || activeAssignment.invalidated_at) {
       throw new AppError('No active assignment reference found for this task.', 404, 'NOT_FOUND');
     }
 
+    if (activeAssignment.expires_at && new Date(activeAssignment.expires_at) <= new Date()) {
+      db.prepare(`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome,note) VALUES (?, ?, ?, 'expired', 'Assignment reference expired.')`).run(activeAssignment.id, reportId, req.user.id);
+      throw new AppError('This assignment reference has expired.', 410, 'EXPIRED_REFERENCE');
+    }
+
     if (!safeCompareCodes(reference, activeAssignment.verification_code)) {
+      db.prepare(`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome,note) VALUES (?, ?, ?, 'invalid_code', 'Reference did not match active assignment.')`).run(activeAssignment.id, reportId, req.user.id);
       throw new AppError(
         'Invalid or mismatched assignment reference code for this task.',
         400,
@@ -236,6 +272,7 @@ export const verifyAssignmentReference = (req, res, next) => {
         db.prepare(
           `UPDATE report_assignments SET verified_by_collector_at = ? WHERE id = ?`
         ).run(nowIso, activeAssignment.id);
+        db.prepare(`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome) VALUES (?, ?, ?, 'verified')`).run(activeAssignment.id, reportId, req.user.id);
 
         recordStatusHistory(db, {
           reportId,
@@ -246,6 +283,8 @@ export const verifyAssignmentReference = (req, res, next) => {
           performedBy: req.user.id,
         });
       })();
+    } else {
+      db.prepare(`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome) VALUES (?, ?, ?, 'already_verified')`).run(activeAssignment.id, reportId, req.user.id);
     }
 
     res.status(200).json({
@@ -271,6 +310,12 @@ export const startCollection = (req, res, next) => {
           409,
           'INVALID_TRANSITION'
         );
+      }
+
+      if (row.acceptance_status === 'pending') throw new AppError('Accept the team dispatch before starting collection.', 409, 'ACCEPTANCE_REQUIRED');
+
+      if (!row.assignment_verified_at) {
+        throw new AppError('Verify the assignment QR or reference before starting collection.', 409, 'ASSIGNMENT_VERIFICATION_REQUIRED');
       }
 
       if (row.assignment_started_at || row.collection_started_at) {
@@ -331,6 +376,8 @@ export const submitCollectionProof = (req, res, next) => {
         'INVALID_TRANSITION'
       );
     }
+
+    if (row.acceptance_status === 'pending') throw new AppError('Accept the team dispatch before submitting collection proof.', 409, 'ACCEPTANCE_REQUIRED');
 
     if (!row.assignment_started_at && !row.collection_started_at) {
       throw new AppError(

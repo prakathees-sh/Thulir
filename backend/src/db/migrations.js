@@ -21,6 +21,10 @@ export const migrateM4Columns = (db) => {
     addColumnIfMissing(db, 'waste_reports', reportCols, 'resolved_by', 'INTEGER');
     addColumnIfMissing(db, 'waste_reports', reportCols, 'resolution_notes', 'TEXT');
     addColumnIfMissing(db, 'waste_reports', reportCols, 'recollection_reason', 'TEXT');
+    addColumnIfMissing(db, 'waste_reports', reportCols, 'district', 'TEXT');
+    addColumnIfMissing(db, 'waste_reports', reportCols, 'ward', 'TEXT');
+    addColumnIfMissing(db, 'waste_reports', reportCols, 'reported_severity', "TEXT NOT NULL DEFAULT 'unassessed'");
+    addColumnIfMissing(db, 'waste_reports', reportCols, 'is_demo', 'INTEGER NOT NULL DEFAULT 0');
   }
 
   // Extend report_assignments with M4 QR verification, collection proof & resolution columns
@@ -67,11 +71,198 @@ export const migrateFacilitiesColumns = (db) => {
   const cols = new Set(tableInfo.map((c) => c.name));
   addColumnIfMissing(db, 'facilities', cols, 'accepted_materials', 'TEXT');
   addColumnIfMissing(db, 'facilities', cols, 'opening_hours', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'contact_info', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'approval_status', "TEXT NOT NULL DEFAULT 'approved'");
+  addColumnIfMissing(db, 'facilities', cols, 'is_active', 'INTEGER NOT NULL DEFAULT 1');
   addColumnIfMissing(db, 'facilities', cols, 'is_demo', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'facilities', cols, 'state', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'district', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'city', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'region_zone', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'facility_type', "TEXT NOT NULL DEFAULT 'recycling_centre'");
+  addColumnIfMissing(db, 'facilities', cols, 'public_dropoff', 'INTEGER NOT NULL DEFAULT 0');
+  addColumnIfMissing(db, 'facilities', cols, 'verification_status', "TEXT NOT NULL DEFAULT 'unverified'");
+  addColumnIfMissing(db, 'facilities', cols, 'source_url', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'last_verified_at', 'TEXT');
+};
+
+export const migrateOrganizationRegistryColumns = (db) => {
+  const tableInfo = db.prepare('PRAGMA table_info(organizations)').all();
+  if (tableInfo.length === 0) return;
+  const cols = new Set(tableInfo.map((c) => c.name));
+  addColumnIfMissing(db, 'organizations', cols, 'district', 'TEXT');
+  addColumnIfMissing(db, 'organizations', cols, 'wards', "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing(db, 'organizations', cols, 'service_districts', "TEXT NOT NULL DEFAULT '[]'");
+  addColumnIfMissing(db, 'organizations', cols, 'operating_hours', 'TEXT');
+  addColumnIfMissing(db, 'organizations', cols, 'verification_status', "TEXT NOT NULL DEFAULT 'unverified'");
+};
+
+export const migrateM23Tables = (db) => {
+  const users = db.prepare("SELECT id, organization_id FROM users WHERE role = 'collector'").all();
+  const upsert = db.prepare(`INSERT OR IGNORE INTO worker_profiles(user_id, organization_id) VALUES (?, ?)`);
+  for (const user of users) upsert.run(user.id, user.organization_id ?? null);
+};
+
+export const migrateM7Columns = (db) => {
+  const reportInfo = db.prepare('PRAGMA table_info(waste_reports)').all();
+  if (reportInfo.length > 0) {
+    addColumnIfMissing(db, 'waste_reports', new Set(reportInfo.map((c) => c.name)), 'image_sha256', 'TEXT');
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_waste_reports_image_sha256
+        ON waste_reports(image_sha256) WHERE image_sha256 IS NOT NULL;
+      CREATE TABLE IF NOT EXISTS report_image_reviews (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        report_id INTEGER NOT NULL UNIQUE,
+        analysis_status TEXT NOT NULL DEFAULT 'unavailable'
+          CHECK (analysis_status IN ('pending','unavailable','completed','failed')),
+        provider_name TEXT,
+        ai_generation_likelihood REAL
+          CHECK (ai_generation_likelihood IS NULL OR (ai_generation_likelihood >= 0 AND ai_generation_likelihood <= 1)),
+        reasons_json TEXT NOT NULL DEFAULT '[]',
+        analyzed_at TEXT,
+        review_status TEXT NOT NULL DEFAULT 'pending'
+          CHECK (review_status IN ('pending','completed')),
+        decision TEXT,
+        notes TEXT,
+        reviewed_by INTEGER,
+        reviewed_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+        FOREIGN KEY (report_id) REFERENCES waste_reports(id) ON DELETE CASCADE,
+        FOREIGN KEY (reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+      );
+    `);
+  }
+
+  // Extend report_assignments with expiration & invalidation columns
+  const assignInfo = db.prepare('PRAGMA table_info(report_assignments)').all();
+  if (assignInfo.length > 0) {
+    const assignCols = new Set(assignInfo.map((c) => c.name));
+    addColumnIfMissing(db, 'report_assignments', assignCols, 'expires_at', 'TEXT');
+    addColumnIfMissing(db, 'report_assignments', assignCols, 'invalidated_at', 'TEXT');
+    addColumnIfMissing(db, 'report_assignments', assignCols, 'invalidation_reason', 'TEXT');
+  }
+
+  // Safely extend users table to support 'organization' role and organization_id
+  const userInfo = db.prepare('PRAGMA table_info(users)').all();
+  if (userInfo.length === 0) return;
+
+  const userCols = new Set(userInfo.map((c) => c.name));
+  const userTableRow = db
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'`)
+    .get();
+  const userTableSql = userTableRow?.sql || '';
+
+  const needsOrgRole = !userTableSql.includes("'organization'");
+  const needsOrgCol = !userCols.has('organization_id');
+
+  if (needsOrgRole) {
+    const foreignKeysWereOn = db.pragma('foreign_keys', { simple: true }) === 1;
+    db.pragma('foreign_keys = OFF');
+    try {
+      const migrateUsers = db.transaction(() => {
+        db.exec(`
+          CREATE TABLE users_m7 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            full_name TEXT NOT NULL,
+            email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            password_hash TEXT,
+            role TEXT NOT NULL DEFAULT 'citizen'
+              CHECK (role IN ('citizen', 'collector', 'admin', 'organization')),
+            organization_id INTEGER,
+            phone TEXT,
+            status TEXT NOT NULL DEFAULT 'active'
+              CHECK (status IN ('active', 'inactive', 'suspended')),
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+          );
+        `);
+
+        const orgIdExpr = userCols.has('organization_id') ? 'organization_id' : 'NULL';
+        db.exec(`
+          INSERT INTO users_m7 (
+            id, full_name, email, password_hash, role, organization_id, phone, status, created_at, updated_at
+          )
+          SELECT
+            id, full_name, email, password_hash, role, ${orgIdExpr}, phone, status, created_at, updated_at
+          FROM users;
+        `);
+
+        db.exec('DROP TABLE users;');
+        db.exec('ALTER TABLE users_m7 RENAME TO users;');
+      });
+      migrateUsers();
+    } finally {
+      if (foreignKeysWereOn) {
+        db.pragma('foreign_keys = ON');
+      }
+    }
+  } else if (needsOrgCol) {
+    addColumnIfMissing(db, 'users', userCols, 'organization_id', 'INTEGER');
+  }
+};
+
+export const migrateWorkforceTeamsAndDispatch = (db) => {
+  const reports = db.prepare('PRAGMA table_info(waste_reports)').all();
+  if (reports.length) addColumnIfMissing(db, 'waste_reports', new Set(reports.map((c) => c.name)), 'issue_category', 'TEXT');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS workforce_teams (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      organization_id INTEGER NOT NULL,
+      leader_employee_id INTEGER,
+      primary_zone TEXT NOT NULL,
+      specialization TEXT NOT NULL,
+      availability TEXT NOT NULL DEFAULT 'available' CHECK(availability IN ('available','partially_assigned','busy','off_duty')),
+      task_capacity INTEGER NOT NULL DEFAULT 3 CHECK(task_capacity > 0),
+      is_active INTEGER NOT NULL DEFAULT 1 CHECK(is_active IN (0,1)),
+      is_demo INTEGER NOT NULL DEFAULT 0 CHECK(is_demo IN (0,1)),
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+      FOREIGN KEY(organization_id) REFERENCES organizations(id) ON DELETE RESTRICT,
+      FOREIGN KEY(leader_employee_id) REFERENCES users(id) ON DELETE SET NULL
+    );
+    CREATE TABLE IF NOT EXISTS team_coverage_zones (
+      team_id INTEGER NOT NULL,
+      zone_name TEXT NOT NULL,
+      PRIMARY KEY(team_id, zone_name),
+      FOREIGN KEY(team_id) REFERENCES workforce_teams(id) ON DELETE CASCADE
+    );
+  `);
+
+  const workerInfo = db.prepare('PRAGMA table_info(worker_profiles)').all();
+  if (workerInfo.length) {
+    const workerCols = new Set(workerInfo.map((c) => c.name));
+    addColumnIfMissing(db, 'worker_profiles', workerCols, 'team_id', 'INTEGER REFERENCES workforce_teams(id) ON DELETE SET NULL');
+    addColumnIfMissing(db, 'worker_profiles', workerCols, 'employee_code', 'TEXT');
+    addColumnIfMissing(db, 'worker_profiles', workerCols, 'worker_role', "TEXT NOT NULL DEFAULT 'Collection Worker'");
+    addColumnIfMissing(db, 'worker_profiles', workerCols, 'specialization', "TEXT NOT NULL DEFAULT 'general_collection'");
+  }
+
+  const assignmentInfo = db.prepare('PRAGMA table_info(report_assignments)').all();
+  if (assignmentInfo.length) {
+    const assignmentCols = new Set(assignmentInfo.map((c) => c.name));
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'team_id', 'INTEGER REFERENCES workforce_teams(id) ON DELETE SET NULL');
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'organization_id', 'INTEGER REFERENCES organizations(id) ON DELETE SET NULL');
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'dispatch_instructions', 'TEXT');
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'due_at', 'TEXT');
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'acceptance_status', "TEXT NOT NULL DEFAULT 'accepted' CHECK(acceptance_status IN ('pending','accepted','declined'))");
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'accepted_at', 'TEXT');
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'declined_at', 'TEXT');
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'decline_reason', 'TEXT');
+    addColumnIfMissing(db, 'report_assignments', assignmentCols, 'dispatched_at', 'TEXT');
+  }
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_workforce_teams_organization ON workforce_teams(organization_id, is_active);
+    CREATE INDEX IF NOT EXISTS idx_team_coverage_zone ON team_coverage_zones(zone_name);
+    CREATE INDEX IF NOT EXISTS idx_report_assignments_team_status ON report_assignments(team_id, acceptance_status, is_active);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_worker_profiles_employee_code ON worker_profiles(employee_code) WHERE employee_code IS NOT NULL AND employee_code<>'';
+  `);
 };
 
 /**
- * Non-destructive migrations for EcoTrack SQLite database.
+ * Non-destructive migrations for the Thulir SQLite database.
  * Ensures existing M0/M1/M2 databases gain M2 and M3 waste_reports columns
  * and constraints without losing any existing rows.
  */

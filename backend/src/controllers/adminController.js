@@ -18,8 +18,12 @@ import {
   getDefaultScoreForLevel,
   getEffectivePriority,
   getPriorityLevelForScore,
+  haversineKm,
 } from '../utils/priorityEngine.js';
+import { ISSUE_CATEGORY_CONFIG } from '../utils/issueCategories.js';
 import { generateAssignmentCode, generateQrDataUrl } from '../utils/qrCode.js';
+import { getWorkerProfile, assertWorkerEligible } from '../utils/workforce.js';
+import { findPotentialDuplicates, DUPLICATE_CONFIG } from '../utils/issueIntelligence.js';
 
 const parseReportId = (raw) => {
   const reportId = Number.parseInt(raw, 10);
@@ -27,6 +31,15 @@ const parseReportId = (raw) => {
     throw new AppError('Invalid report ID.', 400, 'VALIDATION_ERROR');
   }
   return reportId;
+};
+
+const calculateReportPriority=(db,report,{severityLevel,nearSensitiveLocation})=>{
+  const rows=db.prepare('SELECT id,category,status,latitude,longitude,created_at FROM waste_reports').all();
+  const nearbyUnresolvedCount=countNearbyUnresolved(report,rows,PRIORITY_CONFIG.nearbyRadiusKm);
+  const repeatedReportCount=rows.filter(r=>r.id!==report.id&&r.category===report.category&&r.status!=='rejected'&&Math.abs(new Date(r.created_at)-new Date(report.created_at))<=30*86400000&&haversineKm(Number(report.latitude),Number(report.longitude),Number(r.latitude),Number(r.longitude))<=PRIORITY_CONFIG.repeatedLocationRadiusKm).length;
+  const facilities=db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+  const nearPublicLocation=facilities.some(f=>{let accepted=[];try{accepted=JSON.parse(f.accepted_materials||'[]')}catch{}return accepted.includes(report.category)&&haversineKm(Number(report.latitude),Number(report.longitude),Number(f.latitude),Number(f.longitude))<=PRIORITY_CONFIG.publicLocationRadiusKm;});
+  return calculatePriority({category:report.category,issueCategoryPriority:ISSUE_CATEGORY_CONFIG[report.issue_category]?.priority||null,estimatedWeightKg:report.estimated_weight_kg,createdAt:report.created_at,severityLevel,reportedSeverityLevel:report.reported_severity||'unassessed',nearSensitiveLocation,nearbyUnresolvedCount,repeatedReportCount,nearPublicLocation});
 };
 
 const getCollectorAvailability = (activeAssignments) => {
@@ -44,6 +57,8 @@ const ADMIN_REPORT_SELECT = `
     rejector.full_name AS rejected_by_name,
     collector.full_name AS assigned_collector_name,
     collector.email AS assigned_collector_email,
+    dispatch_team.name AS assigned_team_name,
+    dispatch_organization.name AS assigned_organization_name,
     assigner.full_name AS assigned_by_name,
     overrider.full_name AS priority_override_by_name,
     resolver.full_name AS resolved_by_name
@@ -52,14 +67,17 @@ const ADMIN_REPORT_SELECT = `
   LEFT JOIN users verifier ON verifier.id = r.verified_by
   LEFT JOIN users rejector ON rejector.id = r.rejected_by
   LEFT JOIN users collector ON collector.id = r.assigned_collector_id
+  LEFT JOIN report_assignments active_dispatch ON active_dispatch.id = (SELECT MAX(id) FROM report_assignments WHERE report_id=r.id)
+  LEFT JOIN workforce_teams dispatch_team ON dispatch_team.id=active_dispatch.team_id
+  LEFT JOIN organizations dispatch_organization ON dispatch_organization.id=active_dispatch.organization_id
   LEFT JOIN users assigner ON assigner.id = r.assigned_by
   LEFT JOIN users overrider ON overrider.id = r.priority_override_by
   LEFT JOIN users resolver ON resolver.id = r.resolved_by
 `;
 
-const mapAdminReport = (row, allRows = null) => {
+const mapAdminReport = (row, allRows = null, facilities = []) => {
   const priority = allRows
-    ? enrichReportWithLivePriority(row, allRows)
+    ? enrichReportWithLivePriority(row, allRows, new Date(), facilities)
     : getEffectivePriority(row);
 
   return {
@@ -68,6 +86,12 @@ const mapAdminReport = (row, allRows = null) => {
     citizenName: row.citizen_name || 'Citizen',
     citizenEmail: row.citizen_email || '',
     category: row.category,
+    issueCategory: row.issue_category || null,
+    estimatedWeightKg: row.estimated_weight_kg ?? null,
+    isDemo: Boolean(row.is_demo),
+    district: row.district || '',
+    ward: row.ward || '',
+    reportedSeverity: row.reported_severity || 'unassessed',
     description: row.description,
     latitude: row.latitude,
     longitude: row.longitude,
@@ -96,6 +120,8 @@ const mapAdminReport = (row, allRows = null) => {
           assignedAt: row.assigned_at || null,
         }
       : null,
+    assignedTeamName: row.assigned_team_name || null,
+    assignedOrganizationName: row.assigned_organization_name || null,
     collection: {
       startedAt: row.collection_started_at || null,
       collectedAt: row.collected_at || null,
@@ -112,30 +138,8 @@ const mapAdminReport = (row, allRows = null) => {
 };
 
 const fetchCollectorSummaries = (db) => {
-  const rows = db
-    .prepare(
-      `SELECT
-         u.id,
-         u.full_name,
-         u.email,
-         u.status,
-         COUNT(CASE WHEN r.status = 'assigned' THEN 1 END) AS active_assignments
-       FROM users u
-       LEFT JOIN waste_reports r ON r.assigned_collector_id = u.id
-       WHERE u.role = 'collector' AND u.status = 'active'
-       GROUP BY u.id
-       ORDER BY active_assignments ASC, u.full_name ASC`
-    )
-    .all();
-
-  return rows.map((row) => ({
-    id: row.id,
-    fullName: row.full_name,
-    email: row.email,
-    status: row.status,
-    activeAssignments: Number(row.active_assignments || 0),
-    availability: getCollectorAvailability(Number(row.active_assignments || 0)),
-  }));
+  return db.prepare("SELECT id FROM users WHERE role='collector' ORDER BY full_name").all()
+    .map(({id})=>getWorkerProfile(db,id)).filter(Boolean);
 };
 
 const recordStatusHistory = (db, { reportId, fromStatus, toStatus, action, note, performedBy }) => {
@@ -187,6 +191,16 @@ const fetchAssignmentHistory = (db, reportId) =>
          a.assigned_by,
          u.full_name AS assigned_by_name,
          a.reason,
+         a.team_id,
+         a.organization_id,
+         a.dispatch_instructions,
+         a.due_at,
+         a.acceptance_status,
+         a.accepted_at,
+         a.declined_at,
+         a.decline_reason,
+         team.name AS team_name,
+         organization.name AS organization_name,
          a.verification_code,
          a.verified_by_collector_at,
          a.collection_started_at,
@@ -202,6 +216,8 @@ const fetchAssignmentHistory = (db, reportId) =>
        FROM report_assignments a
        LEFT JOIN users c ON c.id = a.collector_id
        LEFT JOIN users u ON u.id = a.assigned_by
+       LEFT JOIN workforce_teams team ON team.id = a.team_id
+       LEFT JOIN organizations organization ON organization.id = a.organization_id
        WHERE a.report_id = ?
        ORDER BY a.created_at DESC, a.id DESC`
     )
@@ -213,6 +229,16 @@ const fetchAssignmentHistory = (db, reportId) =>
       assignedBy: row.assigned_by,
       assignedByName: row.assigned_by_name || 'Admin',
       reason: row.reason || null,
+      teamId: row.team_id || null,
+      teamName: row.team_name || null,
+      organizationId: row.organization_id || null,
+      organizationName: row.organization_name || null,
+      dispatchInstructions: row.dispatch_instructions || row.reason || null,
+      dueAt: row.due_at || null,
+      acceptanceStatus: row.acceptance_status || 'accepted',
+      acceptedAt: row.accepted_at || null,
+      declinedAt: row.declined_at || null,
+      declineReason: row.decline_reason || null,
       verificationCode: row.verification_code || null,
       verifiedByCollectorAt: row.verified_by_collector_at || null,
       collectionStartedAt: row.collection_started_at || null,
@@ -233,8 +259,11 @@ const fetchFullAdminReport = async (db, reportId) => {
     throw new AppError('Report not found.', 404, 'NOT_FOUND');
   }
   const allRowsForProximity = db
-    .prepare(`SELECT id, status, latitude, longitude FROM waste_reports`)
+    .prepare(`SELECT id, category, status, latitude, longitude, created_at FROM waste_reports`)
     .all();
+  const facilities = db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+  const hotspots = computeHotspotClusters(allRowsForProximity, new Map(), { radiusKm: PRIORITY_CONFIG.nearbyRadiusKm, minReports: 2 });
+  const hotspotMembership = hotspots.find((cluster) => cluster.reportIds.includes(reportId)) || null;
   const assignmentHistory = fetchAssignmentHistory(db, reportId);
   const activeAssignment = assignmentHistory.find((a) => a.isActive) || null;
   const assignmentQr = activeAssignment?.verificationCode
@@ -246,8 +275,9 @@ const fetchFullAdminReport = async (db, reportId) => {
     : null;
 
   return {
-    ...mapAdminReport(row, allRowsForProximity),
+    ...mapAdminReport(row, allRowsForProximity, facilities),
     assignmentQr,
+    hotspotMembership,
     statusHistory: fetchReportHistory(db, reportId),
     assignmentHistory,
   };
@@ -257,7 +287,8 @@ export const getAdminDashboard = (_req, res, next) => {
   try {
     const db = getDatabase();
     const allRows = db.prepare(`${ADMIN_REPORT_SELECT} ORDER BY r.created_at DESC, r.id DESC`).all();
-    const reports = allRows.map(mapAdminReport);
+    const facilities = db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+    const reports = allRows.map((row)=>mapAdminReport(row,allRows,facilities));
 
     const summary = {
       totalReports: reports.length,
@@ -324,7 +355,8 @@ export const listAdminReports = (req, res, next) => {
     } = req.query;
 
     const allRows = db.prepare(`${ADMIN_REPORT_SELECT} ORDER BY r.created_at DESC, r.id DESC`).all();
-    let reports = allRows.map((row) => mapAdminReport(row, allRows));
+    const facilities=db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+    let reports = allRows.map((row) => mapAdminReport(row, allRows, facilities));
 
     const queryText = String(search).trim().toLowerCase();
     if (queryText) {
@@ -397,10 +429,14 @@ export const getAdminAnalytics = (req, res, next) => {
   try {
     const db = getDatabase();
     const trend = req.query.trend === 'weekly' ? 'weekly' : 'daily';
+    const {district='',fromDate='',toDate=''}=req.query;
+    const hotspotRadiusKm=Math.min(50,Math.max(0.1,Number(req.query.radiusKm)||PRIORITY_CONFIG.nearbyRadiusKm));
+    const hotspotMinReports=Math.min(100,Math.max(2,Number(req.query.minReports)||2));
+    for(const value of [fromDate,toDate]) if(value&&!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new AppError('Date filters must use YYYY-MM-DD.',400,'VALIDATION_ERROR');
 
-    const rawReports = db
+    const allReports = db
       .prepare(
-        `SELECT id, category, status, latitude, longitude, severity_level,
+        `SELECT id, category, status, latitude, longitude, district, ward, reported_severity, severity_level,
                 near_sensitive_location, priority_score, priority_level, priority_factors,
                 priority_override_score, priority_override_level, priority_override_reason,
                 assigned_collector_id, created_at, resolved_at
@@ -408,11 +444,13 @@ export const getAdminAnalytics = (req, res, next) => {
          ORDER BY created_at DESC, id DESC`
       )
       .all();
+    const rawReports=allReports.filter((row)=>(!district||String(row.district||'').toLowerCase()===String(district).toLowerCase())&&(!fromDate||row.created_at.slice(0,10)>=fromDate)&&(!toDate||row.created_at.slice(0,10)<=toDate));
+    const facilities=db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
 
     const now = new Date();
     const enrichedById = new Map();
     const enrichedReports = rawReports.map((row) => {
-      const priority = enrichReportWithLivePriority(row, rawReports, now);
+      const priority = enrichReportWithLivePriority(row, allReports, now, facilities);
       const item = { id: row.id, status: row.status, category: row.category, priority };
       enrichedById.set(row.id, item);
       return item;
@@ -431,17 +469,26 @@ export const getAdminAnalytics = (req, res, next) => {
       .all();
 
     const summary = computeSummaryMetrics(rawReports);
+    summary.unresolvedReports=rawReports.filter(r=>['submitted','under_review','assigned','in_progress','collected'].includes(r.status)).length;
+    summary.criticalPriorityReports=enrichedReports.filter(r=>r.priority.level==='critical'&&!['resolved','rejected','cancelled'].includes(r.status)).length;
+    summary.highPriorityReports=enrichedReports.filter(r=>r.priority.level==='high'&&!['resolved','rejected','cancelled'].includes(r.status)).length;
     const categoryDistribution = computeCategoryDistribution(rawReports);
     const priorityDistribution = computePriorityDistribution(enrichedReports);
     const trends = computeReportingTrends(rawReports, trend);
     const hotspots = computeHotspotClusters(rawReports, enrichedById, {
-      radiusKm: PRIORITY_CONFIG.nearbyRadiusKm,
-      minReports: 2,
+      radiusKm: hotspotRadiusKm,
+      minReports: hotspotMinReports,
     });
+    const dismissedPairs=new Set(db.prepare("SELECT report_id,related_report_id FROM report_relationships WHERE status='dismissed'").all().map((r)=>[r.report_id,r.related_report_id].sort((a,b)=>a-b).join(':')));
+    const duplicatePairs=new Set();for(const report of allReports){for(const suggestion of findPotentialDuplicates(report,allReports)){const pair=[report.id,suggestion.reportId].sort((a,b)=>a-b).join(':');if(!dismissedPairs.has(pair))duplicatePairs.add(pair);}}
+    const districtCounts=new Map();for(const row of rawReports){const key=row.district||'Unknown';districtCounts.set(key,(districtCounts.get(key)||0)+1);}
+    const statusCounts=new Map();for(const row of rawReports)statusCounts.set(row.status,(statusCounts.get(row.status)||0)+1);
+    const recentHighPriorityReports=rawReports.map(row=>({row,priority:enrichedById.get(row.id)?.priority})).filter(x=>x.priority&&['high','critical'].includes(x.priority.level)&&!['resolved','rejected','cancelled'].includes(x.row.status)).sort((a,b)=>b.priority.score-a.priority.score).slice(0,8).map(({row,priority})=>({id:row.id,category:row.category,district:row.district||'',status:row.status,priority}));
     const collectorPerformance = computeCollectorPerformance(collectors, rawReports, assignments);
 
     res.status(200).json({
       summary,
+      issueIntelligence:{potentialDuplicatePairs:duplicatePairs.size,activeHotspots:hotspots.length,recentHighPriorityReports,districtDistribution:[...districtCounts].map(([district,count])=>({district,count})).sort((a,b)=>b.count-a.count),statusDistribution:[...statusCounts].map(([status,count])=>({status,count})).sort((a,b)=>b.count-a.count),duplicateConfig:DUPLICATE_CONFIG,filters:{district,fromDate,toDate}},
       categoryDistribution,
       priorityDistribution,
       trends: {
@@ -449,8 +496,8 @@ export const getAdminAnalytics = (req, res, next) => {
         points: trends,
       },
       hotspots: {
-        radiusKm: PRIORITY_CONFIG.nearbyRadiusKm,
-        minReports: 2,
+        radiusKm: hotspotRadiusKm,
+        minReports: hotspotMinReports,
         clusters: hotspots,
       },
       collectorPerformance,
@@ -554,15 +601,7 @@ export const verifyReport = async (req, res, next) => {
           ? Boolean(req.body.nearSensitiveLocation)
           : Boolean(existing.near_sensitive_location);
 
-      const allRows = db.prepare('SELECT id, status, latitude, longitude FROM waste_reports').all();
-      const nearbyUnresolvedCount = countNearbyUnresolved(existing, allRows, PRIORITY_CONFIG.nearbyRadiusKm);
-      const calculated = calculatePriority({
-        category: existing.category,
-        createdAt: existing.created_at,
-        severityLevel,
-        nearSensitiveLocation,
-        nearbyUnresolvedCount,
-      });
+      const calculated = calculateReportPriority(db,existing,{severityLevel,nearSensitiveLocation});
 
       const nowIso = new Date().toISOString();
       db.prepare(
@@ -696,15 +735,7 @@ export const updateReportPriority = async (req, res, next) => {
           ? Boolean(req.body.nearSensitiveLocation)
           : Boolean(existing.near_sensitive_location);
 
-      const allRows = db.prepare('SELECT id, status, latitude, longitude FROM waste_reports').all();
-      const nearbyUnresolvedCount = countNearbyUnresolved(existing, allRows, PRIORITY_CONFIG.nearbyRadiusKm);
-      const calculated = calculatePriority({
-        category: existing.category,
-        createdAt: existing.created_at,
-        severityLevel,
-        nearSensitiveLocation,
-        nearbyUnresolvedCount,
-      });
+      const calculated = calculateReportPriority(db,existing,{severityLevel,nearSensitiveLocation});
 
       const clearOverride = Boolean(req.body?.clearOverride);
       const nowIso = new Date().toISOString();
@@ -892,9 +923,8 @@ export const assignReportCollector = async (req, res, next) => {
         .prepare(`SELECT id, full_name, email, role, status FROM users WHERE id = ?`)
         .get(collectorId);
 
-      if (!collector || collector.role !== 'collector' || collector.status !== 'active') {
-        throw new AppError('Selected user is not an active collector.', 400, 'INVALID_COLLECTOR');
-      }
+      if (!collector || collector.role !== 'collector' || collector.status !== 'active') throw new AppError('Selected user is not an active collector.', 400, 'INVALID_COLLECTOR');
+      assertWorkerEligible(db,collectorId,existing);
 
       const isReassignment =
         existing.assigned_collector_id !== null &&
@@ -918,9 +948,9 @@ export const assignReportCollector = async (req, res, next) => {
       // End any active previous assignment
       db.prepare(
         `UPDATE report_assignments
-         SET is_active = 0, ended_at = ?
+         SET is_active = 0, ended_at = ?, invalidated_at = ?, invalidation_reason = ?
          WHERE report_id = ? AND is_active = 1`
-      ).run(nowIso, reportId);
+      ).run(nowIso, nowIso, 'Assignment was reassigned by an administrator.', reportId);
 
       // Insert new active assignment record with unique QR verification reference
       const verificationCode = generateAssignmentCode(reportId);
@@ -1097,6 +1127,8 @@ export const requestRecollection = async (req, res, next) => {
          SET status = 'assigned',
              collection_started_at = NULL,
              collected_at = NULL,
+             proof_image_path = NULL,
+             collection_notes = NULL,
              recollection_reason = ?,
              updated_at = ?
          WHERE id = ?`
