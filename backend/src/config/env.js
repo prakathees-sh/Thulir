@@ -42,6 +42,10 @@ export const env = Object.freeze({
   appName: process.env.APP_NAME || 'Thulir',
   corsOrigins: parseOrigins(process.env.CORS_ORIGINS),
   dbPath: resolveBackendPath(process.env.DB_PATH, path.join('data', 'ecotrack.db')),
+  databaseUrl: process.env.DATABASE_URL || '',
+  blobReadWriteToken: process.env.BLOB_READ_WRITE_TOKEN || '',
+  blobStoreId: process.env.BLOB_STORE_ID || '',
+  frontendOrigin: process.env.FRONTEND_ORIGIN || '',
   uploadsDir: resolveBackendPath(process.env.UPLOADS_DIR, 'uploads'),
   imageAuthenticityProviderModule: process.env.IMAGE_AUTHENTICITY_PROVIDER_MODULE
     ? resolveBackendPath(process.env.IMAGE_AUTHENTICITY_PROVIDER_MODULE, '')

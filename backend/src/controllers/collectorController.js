@@ -1,3 +1,4 @@
+import { env } from '../config/env.js';
 import { getDatabase } from '../db/index.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { removeUploadedFileQuietly } from '../middleware/uploadMiddleware.js';
@@ -47,6 +48,8 @@ const TASK_SELECT = `
     r.collected_at,
     r.resolved_at,
     r.recollection_reason,
+    r.collection_outcome,
+    r.collection_exception_reason,
     r.created_at,
     r.updated_at,
     assigner.full_name AS assigned_by_name,
@@ -103,6 +106,8 @@ const mapTask = (row) => {
     collectionNotes: row.assignment_notes || row.collection_notes || null,
     resolvedAt: row.resolved_at || null,
     recollectionReason: row.recollection_reason || null,
+    collectionOutcome: row.collection_outcome || 'none',
+    collectionExceptionReason: row.collection_exception_reason || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -123,10 +128,11 @@ const fetchCollectorTaskDetail = (db, reportId, collectorId) => {
   const row = requireOwnedTaskRow(db, reportId, collectorId);
   const statusHistory = db
     .prepare(
-      `SELECT id, from_status, to_status, action, note, created_at
-       FROM report_status_history
-       WHERE report_id = ?
-       ORDER BY created_at DESC, id DESC`
+      `SELECT h.id, h.from_status, h.to_status, h.action, h.note, h.performed_by,
+              u.full_name AS performed_by_name, h.created_at
+       FROM report_status_history h JOIN users u ON u.id=h.performed_by
+       WHERE h.report_id = ?
+       ORDER BY h.created_at DESC, h.id DESC`
     )
     .all(reportId)
     .map((h) => ({
@@ -135,6 +141,8 @@ const fetchCollectorTaskDetail = (db, reportId, collectorId) => {
       toStatus: h.to_status,
       action: h.action,
       note: h.note,
+      performedBy: h.performed_by,
+      performedByName: h.performed_by_name,
       createdAt: h.created_at,
     }));
 
@@ -361,10 +369,13 @@ export const submitCollectionProof = (req, res, next) => {
   try {
     const reportId = parseReportId(req.params.id);
     const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim() : '';
+    const outcome = req.body?.outcome === 'partial' ? 'partial' : 'complete';
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
 
     if (notes.length > 1000) {
       throw new AppError('Collection notes must be 1,000 characters or fewer.', 400, 'VALIDATION_ERROR');
     }
+    if (outcome === 'partial' && reason.length < 5) throw new AppError('Please explain why collection was only partial (at least 5 characters).', 400, 'VALIDATION_ERROR');
 
     const db = getDatabase();
     const row = requireOwnedTaskRow(db, reportId, req.user.id);
@@ -395,35 +406,39 @@ export const submitCollectionProof = (req, res, next) => {
       );
     }
 
-    const proofImagePath = `/uploads/proofs/${req.file.filename}`;
+    const proofImagePath = env.isProduction ? req.file.path : `/uploads/proofs/${req.file.filename}`;
     const nowIso = new Date().toISOString();
 
     const run = db.transaction(() => {
       db.prepare(
         `UPDATE waste_reports
-         SET status = 'collected',
+         SET status = ?,
              proof_image_path = ?,
              collection_notes = ?,
              collected_at = ?,
+             collection_outcome = ?,
+             collection_exception_reason = ?,
              recollection_reason = NULL,
              updated_at = ?
          WHERE id = ?`
-      ).run(proofImagePath, notes || null, nowIso, nowIso, reportId);
+      ).run(outcome === 'partial' ? 'assigned' : 'collected', proofImagePath, notes || null, nowIso, outcome, outcome === 'partial' ? reason : null, nowIso, reportId);
 
       db.prepare(
         `UPDATE report_assignments
          SET proof_image_path = ?,
              collection_notes = ?,
+             collection_outcome = ?,
+             collection_exception_reason = ?,
              collected_at = ?
          WHERE report_id = ? AND collector_id = ? AND is_active = 1`
-      ).run(proofImagePath, notes || null, nowIso, reportId, req.user.id);
+      ).run(proofImagePath, notes || null, outcome, outcome === 'partial' ? reason : null, nowIso, reportId, req.user.id);
 
       recordStatusHistory(db, {
         reportId,
         fromStatus: 'assigned',
         toStatus: 'collected',
-        action: 'collected',
-        note: notes ? `Collection proof submitted. Notes: ${notes}` : 'Collection proof submitted. Awaiting admin verification.',
+        action: outcome === 'partial' ? 'partially_collected' : 'collected',
+        note: outcome === 'partial' ? `Partial collection. Reason: ${reason}${notes ? ` Notes: ${notes}` : ''}` : notes ? `Collection proof submitted. Notes: ${notes}` : 'Collection proof submitted. Awaiting admin verification.',
         performedBy: req.user.id,
       });
     });
@@ -431,11 +446,45 @@ export const submitCollectionProof = (req, res, next) => {
     run();
 
     res.status(200).json({
-      message: 'Collection proof submitted. Report is now marked Collected and awaiting admin verification.',
+      message: outcome === 'partial' ? 'Partial collection recorded. The task remains open for follow-up.' : 'Collection proof submitted. Report is now marked Collected and awaiting admin verification.',
       task: fetchCollectorTaskDetail(db, reportId, req.user.id),
     });
   } catch (error) {
     removeUploadedFileQuietly(uploadedFilePath);
     next(error);
   }
+};
+
+export const reportCollectionBlocked = (req, res, next) => {
+  try {
+    const reportId = parseReportId(req.params.id);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (reason.length < 5) throw new AppError('Please explain why collection is blocked (at least 5 characters).', 400, 'VALIDATION_ERROR');
+    const db = getDatabase();
+    const run = db.transaction(() => {
+      const row = requireOwnedTaskRow(db, reportId, req.user.id);
+      if (row.status !== 'assigned' || row.acceptance_status === 'pending') throw new AppError('Only an accepted assigned task can be marked blocked.', 409, 'INVALID_TRANSITION');
+      const now = new Date().toISOString();
+      db.prepare("UPDATE waste_reports SET collection_outcome='blocked',collection_exception_reason=?,updated_at=? WHERE id=?").run(reason, now, reportId);
+      recordStatusHistory(db, { reportId, fromStatus: row.status, toStatus: row.status, action: 'collection_blocked', note: reason, performedBy: req.user.id });
+    });
+    run();
+    res.status(200).json({ message: 'Collection blockage recorded.', task: fetchCollectorTaskDetail(db, reportId, req.user.id) });
+  } catch (error) { next(error); }
+};
+
+export const reportCollectionDelay = (req, res, next) => {
+  try {
+    const reportId = parseReportId(req.params.id);
+    const kind = req.body?.kind;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (!['delay', 'vehicle_unavailable'].includes(kind)) throw new AppError('Choose a delay or vehicle unavailability event.', 400, 'VALIDATION_ERROR');
+    if (reason.length < 5) throw new AppError('Please provide a reason of at least 5 characters.', 400, 'VALIDATION_ERROR');
+    const db = getDatabase();
+    const row = requireOwnedTaskRow(db, reportId, req.user.id);
+    if (row.status !== 'assigned' || row.acceptance_status === 'pending') throw new AppError('Only an accepted active collection task can report a delay.', 409, 'INVALID_TRANSITION');
+    const action = kind === 'vehicle_unavailable' ? 'vehicle_unavailable' : 'collection_delay_reported';
+    recordStatusHistory(db, { reportId, fromStatus: row.status, toStatus: row.status, action, note: reason, performedBy: req.user.id });
+    res.status(200).json({ message: 'Operational issue recorded. The task remains active.', task: fetchCollectorTaskDetail(db, reportId, req.user.id) });
+  } catch (error) { next(error); }
 };

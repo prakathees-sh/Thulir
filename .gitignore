@@ -49,3 +49,18 @@ pnpm-debug.log*
 Thumbs.db
 *.swp
 *.swo
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+build/
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# System files
+.DS_Store

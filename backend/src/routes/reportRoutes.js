@@ -3,6 +3,7 @@ import {
   createReport,
   getMyReports,
   getReportById,
+  disputeCollection,
 } from '../controllers/reportController.js';
 import { requireAuth, requireRole } from '../middleware/authMiddleware.js';
 import { handleReportImageUpload } from '../middleware/uploadMiddleware.js';
@@ -20,6 +21,7 @@ router.get('/image-analysis-info', requireAuth, requireRole('citizen'), getCitiz
 
 // Owner or authorized staff can inspect a single report
 router.get('/:id', requireAuth, getReportById);
+router.post('/:id/dispute-collection', requireAuth, requireRole('citizen'), disputeCollection);
 router.get('/:id/nearby-facilities', requireAuth, requireRole('citizen'), getAdminRecommendations);
 
 export default router;

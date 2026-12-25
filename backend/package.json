@@ -8,6 +8,7 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
+    "storage:migrate-uploads": "node src/db/migrateUploadsToBlob.js",
     "seed:staff": "node src/db/seedStaff.js",
     "seed:admin": "node src/db/seedAdmin.js",
     "seed:facilities": "node src/db/seedFacilities.js",
@@ -18,11 +19,13 @@
     "seed:workforce": "node src/db/seedWorkforce.js"
   },
   "dependencies": {
+    "@vercel/blob": "^3.0.1",
     "better-sqlite3": "^12.4.1",
     "cors": "^2.8.5",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
     "multer": "^2.5.0",
+    "pg": "^8.23.1",
     "qrcode": "^1.5.4"
   },
   "allowScripts": {

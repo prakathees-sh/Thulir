@@ -4,10 +4,27 @@ import { env } from './config/env.js';
 import { AppError, errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import apiRoutes from './routes/index.js';
+import { initializeDatabase } from './db/index.js';
 
 const app = express();
 
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+// Vercel invokes the exported Express app without running src/server.js.
+// Initialize the schema once per warm function instance before serving routes.
+let databaseReady = false;
+app.use((_req, _res, next) => {
+  try {
+    if (!databaseReady) {
+      initializeDatabase();
+      databaseReady = true;
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+});
 
 app.use(
   cors({
@@ -29,7 +46,9 @@ if (!env.isProduction) {
   app.use(requestLogger);
 }
 
-app.use('/uploads', express.static(env.uploadsDir));
+// Function filesystems are ephemeral on Vercel. Production images are served
+// from object storage and must never rely on express.static here.
+if (!env.isProduction) app.use('/uploads', express.static(env.uploadsDir));
 app.use('/api', apiRoutes);
 
 app.use(notFoundHandler);

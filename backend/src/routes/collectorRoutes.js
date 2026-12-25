@@ -5,6 +5,8 @@ import {
   getCollectorTaskById,
   startCollection,
   submitCollectionProof,
+  reportCollectionBlocked,
+  reportCollectionDelay,
   verifyAssignmentReference,
 } from '../controllers/collectorController.js';
 import { requireAuth, requireRole } from '../middleware/authMiddleware.js';
@@ -24,5 +26,7 @@ router.post('/tasks/:id/verify-reference', verifyAssignmentReference);
 router.post('/tasks/:id/respond', respondToCollectorDispatch);
 router.post('/tasks/:id/start', startCollection);
 router.post('/tasks/:id/collect', handleProofImageUpload, submitCollectionProof);
+router.post('/tasks/:id/blocked', reportCollectionBlocked);
+router.post('/tasks/:id/operational-issue', reportCollectionDelay);
 
 export default router;

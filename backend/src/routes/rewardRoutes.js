@@ -1,0 +1,10 @@
+import { Router } from 'express';
+import { getLeaderboard, getMyRewards, submitDisposalEstimate, updateRewardSettings } from '../controllers/rewardController.js';
+import { requireAuth, requireRole } from '../middleware/authMiddleware.js';
+const router=Router();
+router.get('/leaderboard',getLeaderboard);
+router.use(requireAuth,requireRole('citizen'));
+router.get('/me',getMyRewards);
+router.post('/estimates',submitDisposalEstimate);
+router.patch('/settings',updateRewardSettings);
+export default router;

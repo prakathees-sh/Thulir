@@ -7,7 +7,8 @@ import { AppError } from '../middleware/errorHandler.js';
 import { analyzeWithProvider, getImageAuthenticityProvider, getImageAuthenticityProviderInfo } from '../services/imageAuthenticityProvider.js';
 
 const now = () => new Date().toISOString();
-export const getFileSha256 = (filePath) => crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex');
+export const getFileSha256 = (fileOrBuffer) => crypto.createHash('sha256')
+  .update(Buffer.isBuffer(fileOrBuffer) ? fileOrBuffer : fs.readFileSync(fileOrBuffer)).digest('hex');
 const parseReasons = (value) => {
   try { const parsed = JSON.parse(value || '[]'); return Array.isArray(parsed) ? parsed : []; }
   catch { return []; }
@@ -19,16 +20,20 @@ export const getCitizenImageAnalysisInfo = async (_req, res) => {
 };
 
 export const recordImageUpload = ({ reportId, sha256, imagePath, consented }) => {
-  const fullPath = path.join(env.uploadsDir, imagePath.replace(/^\/uploads\//, ''));
+  const fullPath = imagePath.startsWith('/uploads/')
+    ? path.join(env.uploadsDir, imagePath.replace(/^\/uploads\//, ''))
+    : imagePath;
   const db = getDatabase();
-  const status = consented && env.imageAuthenticityProviderModule ? 'pending' : 'unavailable';
+  const status = consented && env.imageAuthenticityProviderModule && !/^https:\/\//i.test(fullPath)
+    ? 'pending'
+    : 'unavailable';
   db.prepare(`INSERT INTO report_image_reviews(report_id, analysis_status)
     VALUES (?, ?) ON CONFLICT(report_id) DO UPDATE SET analysis_status = excluded.analysis_status,
     provider_name = NULL, ai_generation_likelihood = NULL, reasons_json = '[]', analyzed_at = NULL,
     review_status = 'pending', decision = NULL, notes = NULL, reviewed_by = NULL, reviewed_at = NULL,
     updated_at = excluded.updated_at`).run(reportId, status);
 
-  if (status === 'pending') {
+  if (status === 'pending' && !/^https:\/\//i.test(fullPath)) {
     setImmediate(() => { void performImageAnalysis(reportId, fullPath); });
   }
   return sha256;

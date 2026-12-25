@@ -1,3 +1,4 @@
+import { env } from '../config/env.js';
 import { getDatabase } from '../db/index.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { removeUploadedFileQuietly } from '../middleware/uploadMiddleware.js';
@@ -24,17 +25,22 @@ const PUBLIC_HISTORY_LABELS = new Map([
   ['reassigned', 'Reassigned for collection'],
   ['collection_started', 'Collection started'],
   ['collected', 'Waste collected (awaiting verification)'],
+  ['partially_collected', 'Partially collected; remaining waste needs attention'],
+  ['collection_blocked', 'Collection blocked'],
   ['recollection_requested', 'Additional collection requested'],
   ['resolved', 'Report resolved'],
+  ['reopened', 'Report reopened for review'],
+  ['collection_disputed', 'Citizen disputed collection completion'],
 ]);
 
 const fetchPublicStatusHistory = (db, reportId) =>
   db
     .prepare(
-      `SELECT id, to_status, action, created_at
-       FROM report_status_history
-       WHERE report_id = ?
-       ORDER BY created_at ASC, id ASC`
+      `SELECT h.id, h.to_status, h.action, h.note, h.performed_by, u.full_name AS performed_by_name, h.created_at
+       FROM report_status_history h
+       JOIN users u ON u.id = h.performed_by
+       WHERE h.report_id = ?
+       ORDER BY h.created_at ASC, h.id ASC`
     )
     .all(reportId)
     .filter((row) => PUBLIC_HISTORY_LABELS.has(row.action))
@@ -43,6 +49,9 @@ const fetchPublicStatusHistory = (db, reportId) =>
       status: row.to_status,
       action: row.action,
       label: PUBLIC_HISTORY_LABELS.get(row.action),
+      note: ['partially_collected', 'collection_blocked', 'reopened', 'collection_disputed'].includes(row.action) ? row.note || null : null,
+      performedBy: row.performed_by,
+      performedByName: row.performed_by_name,
       createdAt: row.created_at,
     }));
 
@@ -80,8 +89,22 @@ const parseCoordinate = (value, min, max) => {
 
 export const createReport = (req, res, next) => {
   const uploadedFilePath = req.file?.path;
+  const clientSubmissionId = typeof req.body?.clientSubmissionId === 'string' ? req.body.clientSubmissionId.trim() : '';
 
   try {
+    if (clientSubmissionId && (clientSubmissionId.length < 8 || clientSubmissionId.length > 120)) {
+      throw new AppError('Invalid report submission identifier.', 400, 'VALIDATION_ERROR');
+    }
+    const db = getDatabase();
+    if (clientSubmissionId) {
+      const existing = db.prepare(`SELECT id, citizen_id, category, issue_category, description, latitude, longitude, reported_severity, is_demo,
+        image_path, status, verification_status, rejection_reason, collected_at, resolved_at, created_at, updated_at
+        FROM waste_reports WHERE citizen_id=? AND client_submission_id=?`).get(req.user.id, clientSubmissionId);
+      if (existing) {
+        removeUploadedFileQuietly(uploadedFilePath);
+        return res.status(200).json({ message: 'This report submission was already received.', report: toReportResponse(existing), duplicate: true });
+      }
+    }
     const issueCategory = typeof req.body?.issueCategory === 'string' ? req.body.issueCategory.trim() : null;
     if (issueCategory && !isIssueCategory(issueCategory)) throw new AppError('Please select a valid issue category.', 400, 'VALIDATION_ERROR');
     const category = issueCategory
@@ -133,9 +156,8 @@ export const createReport = (req, res, next) => {
       throw new AppError('Please upload a photograph of the waste issue.', 400, 'VALIDATION_ERROR');
     }
 
-    const imagePath = `/uploads/reports/${req.file.filename}`;
-    const imageSha256 = getFileSha256(req.file.path);
-    const db = getDatabase();
+    const imagePath = env.isProduction ? req.file.path : `/uploads/reports/${req.file.filename}`;
+    const imageSha256 = getFileSha256(req.file.buffer || req.file.path);
     const initialPriority = calculatePriority({
       category,
       createdAt: new Date().toISOString(),
@@ -150,10 +172,10 @@ export const createReport = (req, res, next) => {
         .prepare(
           `INSERT INTO waste_reports (
             citizen_id, reporter_id, category, title, description,
-            latitude, longitude, district, ward, reported_severity, estimated_weight_kg, image_path, photo_url, image_sha256, issue_category, status,
+            latitude, longitude, district, ward, reported_severity, estimated_weight_kg, image_path, photo_url, image_sha256, issue_category, client_submission_id, status,
             priority_score, priority_level, priority_factors,
             severity_level, near_sensitive_location, verification_status
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, 'unassessed', 0, 'pending')`
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'submitted', ?, ?, ?, 'unassessed', 0, 'pending')`
         )
         .run(
           req.user.id,
@@ -171,6 +193,7 @@ export const createReport = (req, res, next) => {
           imagePath,
           imageSha256,
           issueCategory,
+          clientSubmissionId || null,
           initialPriority.score,
           initialPriority.level,
           JSON.stringify(initialPriority.factors)
@@ -201,6 +224,17 @@ export const createReport = (req, res, next) => {
       report: toReportResponse(created),
     });
   } catch (error) {
+    if (clientSubmissionId) {
+      try {
+        const existing = getDatabase().prepare(`SELECT id, citizen_id, category, issue_category, description, latitude, longitude, reported_severity, is_demo,
+          image_path, status, verification_status, rejection_reason, collected_at, resolved_at, created_at, updated_at
+          FROM waste_reports WHERE citizen_id=? AND client_submission_id=?`).get(req.user.id, clientSubmissionId);
+        if (existing) {
+          removeUploadedFileQuietly(uploadedFilePath);
+          return res.status(200).json({ message: 'This report submission was already received.', report: toReportResponse(existing), duplicate: true });
+        }
+      } catch { /* Preserve the original request error. */ }
+    }
     removeUploadedFileQuietly(uploadedFilePath);
     next(error);
   }
@@ -266,4 +300,26 @@ export const getReportById = (req, res, next) => {
   } catch (error) {
     next(error);
   }
+};
+
+export const disputeCollection = (req, res, next) => {
+  try {
+    const id = Number.parseInt(req.params.id, 10);
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (!Number.isInteger(id) || id <= 0) throw new AppError('Invalid report ID.', 400, 'VALIDATION_ERROR');
+    if (reason.length < 5) throw new AppError('Please explain why the collection is incorrect (at least 5 characters).', 400, 'VALIDATION_ERROR');
+    const db = getDatabase();
+    const result = db.transaction(() => {
+      const report = db.prepare('SELECT id,citizen_id,status FROM waste_reports WHERE id=?').get(id);
+      if (!report) throw new AppError('Report not found.', 404, 'NOT_FOUND');
+      if (report.citizen_id !== req.user.id) throw new AppError('You do not have permission to dispute this report.', 403, 'FORBIDDEN');
+      if (!['collected','resolved'].includes(report.status)) throw new AppError('Only completed collection can be disputed.', 409, 'INVALID_TRANSITION');
+      const now = new Date().toISOString();
+      db.prepare("UPDATE waste_reports SET status='under_review',resolved_at=NULL,resolved_by=NULL,resolution_notes=NULL,assigned_collector_id=NULL,collection_started_at=NULL,collection_exception_reason=?,updated_at=? WHERE id=?").run(reason, now, id);
+      db.prepare("UPDATE report_assignments SET is_active=0,ended_at=?,invalidated_at=?,invalidation_reason='Citizen disputed collection completion.' WHERE report_id=? AND is_active=1").run(now, now, id);
+      db.prepare("INSERT INTO report_status_history(report_id,from_status,to_status,action,note,performed_by) VALUES(?,?,'under_review','collection_disputed',?,?)").run(id, report.status, reason, req.user.id);
+    })();
+    const report = db.prepare('SELECT id,citizen_id,category,issue_category,description,latitude,longitude,reported_severity,is_demo,image_path,status,verification_status,rejection_reason,collected_at,resolved_at,created_at,updated_at FROM waste_reports WHERE id=?').get(id);
+    res.status(200).json({ message: 'Collection dispute submitted for review.', report: { ...toReportResponse(report), statusHistory: fetchPublicStatusHistory(db, id) } });
+  } catch (error) { next(error); }
 };

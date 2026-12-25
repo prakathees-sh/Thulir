@@ -2,6 +2,7 @@ import { getDatabase } from '../db/index.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { ALLOWED_CATEGORIES } from './reportController.js';
 import { findTNPCBZone } from '../utils/tnRegions.js';
+import { createFacilityReceiptReward } from '../services/rewards.js';
 
 const ALLOWED_TYPES = new Set([
   'recycling_center',
@@ -66,6 +67,14 @@ const mapFacility = (row) => ({
   isDemo: Boolean(row.is_demo),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
+  openingDays: row.opening_days || '',
+  temporaryClosureReason: row.temporary_closure_reason || '',
+  expectedReopeningAt: row.expected_reopening_at || null,
+  capacityKg: row.capacity_kg ?? null,
+  capacityAvailableKg: row.capacity_available_kg ?? null,
+  capacityKnown: row.capacity_kg !== null && row.capacity_kg !== undefined,
+  capacityAvailableKnown: row.capacity_available_kg !== null && row.capacity_available_kg !== undefined,
+  availabilityStatus: row.is_active === 0 ? 'inactive' : row.status === 'closed' ? 'temporarily_closed' : row.capacity_available_kg == null ? 'unknown' : row.capacity_available_kg <= 0 ? 'limited' : 'available',
 });
 
 const parseFacilityId = (raw) => {
@@ -113,6 +122,16 @@ const validateFacilityPayload = (body, { partial = false } = {}) => {
   if (!partial || body.openingHours !== undefined) {
     const hours = typeof body.openingHours === 'string' ? body.openingHours.trim() : '';
     out.openingHours = hours || null;
+  }
+  for (const [key, column] of [['openingDays','opening_days'], ['temporaryClosureReason','temporary_closure_reason'], ['expectedReopeningAt','expected_reopening_at']]) {
+    if (body[key] !== undefined || (!partial && key === 'openingDays')) out[column] = typeof body[key] === 'string' ? body[key].trim() || null : null;
+  }
+  for (const [key, column] of [['capacityKg','capacity_kg'], ['capacityAvailableKg','capacity_available_kg']]) {
+    if (body[key] !== undefined || !partial) {
+      const value = body[key] === '' || body[key] == null ? null : Number(body[key]);
+      if (value !== null && (!Number.isFinite(value) || value < 0)) throw new AppError('Capacity must be a non-negative number or unknown.', 400, 'VALIDATION_ERROR');
+      out[column] = value;
+    }
   }
 
   if (!partial || body.status !== undefined) {
@@ -163,7 +182,7 @@ export const listPublicFacilities = (req, res, next) => {
     const { search = '', material = '', district = '', regionZone = '', latitude, longitude, radius } = req.query;
     const includeDemo = ['true', '1'].includes(String(req.query.demo || '').toLowerCase());
 
-    const publicCondition = `status = 'operational' AND is_active = 1 AND approval_status = 'approved'
+    const publicCondition = `status IN ('operational','closed') AND is_active = 1 AND approval_status = 'approved'
       AND public_dropoff = 1 AND verification_status = 'verified'
       AND latitude IS NOT NULL AND longitude IS NOT NULL`;
     const rows = includeDemo
@@ -244,8 +263,8 @@ export const createFacility = (req, res, next) => {
           name, type, address, latitude, longitude,
           accepted_materials, opening_hours, status, is_demo,
           state,district,city,region_zone,facility_type,public_dropoff,verification_status,source_url,last_verified_at,contact_info,is_active,
-          approval_status,created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          approval_status,opening_days,temporary_closure_reason,expected_reopening_at,capacity_kg,capacity_available_kg,created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         data.name,
@@ -260,11 +279,15 @@ export const createFacility = (req, res, next) => {
         data.facility_type, data.public_dropoff || 0, data.verification_status,
         data.source_url ?? null, data.last_verified_at ?? null, data.contact_info ?? null, data.is_active,
         data.approval_status,
+        data.opening_days ?? null, data.temporary_closure_reason ?? null, data.expected_reopening_at ?? null,
+        data.capacity_kg ?? null, data.capacity_available_kg ?? null,
         nowIso,
         nowIso
       );
 
     const created = db.prepare('SELECT * FROM facilities WHERE id = ?').get(result.lastInsertRowid);
+    db.prepare('INSERT INTO facility_change_history(facility_id,actor_id,change_type,details_json,created_at) VALUES(?,?,?,?,?)')
+      .run(Number(result.lastInsertRowid), req.user?.id ?? null, 'created', JSON.stringify(data), nowIso);
     res.status(201).json({
       message: 'Drop-off site created.',
       facility: mapFacility(created),
@@ -321,7 +344,7 @@ export const updateFacility = (req, res, next) => {
            state = ?, district = ?, city = ?, region_zone = ?, facility_type = ?, public_dropoff = ?,
            verification_status = ?, source_url = ?, last_verified_at = ?, contact_info = ?, is_active = ?,
            approval_status = ?,
-           status = ?,
+           status = ?, opening_days = ?, temporary_closure_reason = ?, expected_reopening_at = ?, capacity_kg = ?, capacity_available_kg = ?,
            updated_at = ?
        WHERE id = ?`
     ).run(
@@ -340,9 +363,17 @@ export const updateFacility = (req, res, next) => {
       data.is_active ?? existing.is_active,
       data.approval_status ?? existing.approval_status,
       data.status ?? existing.status,
+      Object.hasOwn(data, 'opening_days') ? data.opening_days : existing.opening_days,
+      Object.hasOwn(data, 'temporary_closure_reason') ? data.temporary_closure_reason : existing.temporary_closure_reason,
+      Object.hasOwn(data, 'expected_reopening_at') ? data.expected_reopening_at : existing.expected_reopening_at,
+      Object.hasOwn(data, 'capacity_kg') ? data.capacity_kg : existing.capacity_kg,
+      Object.hasOwn(data, 'capacity_available_kg') ? data.capacity_available_kg : existing.capacity_available_kg,
       nowIso,
       facilityId
     );
+
+    db.prepare('INSERT INTO facility_change_history(facility_id,actor_id,change_type,details_json,created_at) VALUES(?,?,?,?,?)')
+      .run(facilityId, req.user?.id ?? null, existing.status === 'closed' && data.status === 'operational' ? 'reopened' : data.status === 'closed' && existing.status !== 'closed' ? 'temporarily_closed' : 'facility_updated', JSON.stringify(data), nowIso);
 
     const updated = db.prepare('SELECT * FROM facilities WHERE id = ?').get(facilityId);
     res.status(200).json({
@@ -365,9 +396,8 @@ export const deactivateFacility = (req, res, next) => {
     }
 
     const nowIso = new Date().toISOString();
-    db.prepare(
-      `UPDATE facilities SET status = 'closed', is_active = 0, updated_at = ? WHERE id = ?`
-    ).run(nowIso, facilityId);
+    db.prepare(`UPDATE facilities SET status='closed',is_active=0,updated_at=? WHERE id=?`).run(nowIso, facilityId);
+    db.prepare('INSERT INTO facility_change_history(facility_id,actor_id,change_type,details_json,created_at) VALUES(?,?,?,?,?)').run(facilityId, req.user?.id ?? null, 'deactivated', '{}', nowIso);
 
     const updated = db.prepare('SELECT * FROM facilities WHERE id = ?').get(facilityId);
     res.status(200).json({
@@ -377,4 +407,109 @@ export const deactivateFacility = (req, res, next) => {
   } catch (error) {
     next(error);
   }
+};
+
+export const recordFacilityReceipt = (req, res, next) => {
+  try {
+    const reportId = Number.parseInt(req.params.reportId, 10);
+    const facilityId = Number.parseInt(req.body?.facilityId, 10);
+    const action = req.body?.action === 'reject' ? 'reject' : 'receive';
+    const reason = String(req.body?.reason || '').trim();
+    const db = getDatabase();
+    if (!Number.isInteger(reportId) || reportId < 1 || !Number.isInteger(facilityId) || facilityId < 1) throw new AppError('A valid report and facility are required.', 400, 'VALIDATION_ERROR');
+    if (action === 'reject' && reason.length < 5) throw new AppError('Provide a receipt rejection reason (at least 5 characters).', 400, 'VALIDATION_ERROR');
+    const actualWeight = req.body?.actualWeightKg == null || req.body.actualWeightKg === '' ? null : Number(req.body.actualWeightKg);
+    if (actualWeight !== null && (!Number.isFinite(actualWeight) || actualWeight < 0)) throw new AppError('Measured receipt weight must be non-negative.', 400, 'VALIDATION_ERROR');
+    const report = db.prepare(`SELECT r.*, a.id assignment_id, a.verified_by_collector_at FROM waste_reports r LEFT JOIN report_assignments a ON a.report_id=r.id AND a.is_active=1 WHERE r.id=?`).get(reportId);
+    const facility = db.prepare('SELECT * FROM facilities WHERE id=?').get(facilityId);
+    if (!report || !facility) throw new AppError('Report or facility not found.', 404, 'NOT_FOUND');
+    if (report.status !== 'collected') throw new AppError('Only collected waste can be confirmed as received.', 409, 'INVALID_TRANSITION');
+    if (!report.assignment_id || !report.verified_by_collector_at) throw new AppError('A QR verified collection assignment is required before facility receipt.', 409, 'ASSIGNMENT_VERIFICATION_REQUIRED');
+    if (action === 'receive') {
+      if (!facility.is_active || facility.status !== 'operational') throw new AppError('Inactive or closed facilities cannot receive waste.', 409, 'FACILITY_UNAVAILABLE');
+      if (!parseMaterials(facility.accepted_materials).includes(report.category)) throw new AppError('This facility does not accept the report waste category.', 409, 'CATEGORY_NOT_ACCEPTED');
+    }
+    const assignmentId = report.assignment_id;
+    if (assignmentId && db.prepare('SELECT id FROM facility_receipts WHERE assignment_id=?').get(assignmentId)) throw new AppError('Receipt was already recorded for this collection assignment.', 409, 'DUPLICATE_RECEIPT');
+    const now = new Date().toISOString();
+    const result = db.transaction(() => {
+      const inserted=db.prepare(`INSERT INTO facility_receipts(report_id,assignment_id,facility_id,status,received_at,rejected_at,rejection_reason,received_by,actual_weight_kg,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`)
+        .run(reportId, assignmentId, facilityId, action === 'receive' ? 'received' : 'rejected', action === 'receive' ? now : null, action === 'reject' ? now : null, action === 'reject' ? reason : null, req.user?.id ?? null, action === 'receive' ? actualWeight : null, now);
+      const reward=action==='receive'?createFacilityReceiptReward(db,{userId:report.citizen_id,assignmentId,reportId,category:report.category,actorId:req.user?.id,now}):null;
+      return {id:Number(inserted.lastInsertRowid),reward};
+    })();
+    res.status(201).json({ receipt: { id: result.id, reportId, assignmentId, facilityId, status: action === 'receive' ? 'received' : 'rejected', receivedAt: action === 'receive' ? now : null, rejectedAt: action === 'reject' ? now : null, rejectionReason: action === 'reject' ? reason : null }, reward: result.reward ? { eligible: result.reward.eligible, status: result.reward.status || (result.reward.eligible ? 'confirmed' : 'not_eligible'), points: result.reward.points || 0 } : null });
+  } catch (error) { next(error); }
+};
+
+export const listFacilityProcessing = (_req, res, next) => {
+  try {
+    const db = getDatabase();
+    const rows = db.prepare(`SELECT pe.id,pe.receipt_id,pe.client_event_id,pe.actual_weight_kg,pe.processed_at,pe.processed_by,pe.note,
+      fr.report_id,fr.facility_id,fr.status receipt_status,fr.actual_weight_kg received_weight_kg,f.name facility_name,
+      r.category,r.district,r.is_demo report_is_demo,f.is_demo facility_is_demo
+      FROM facility_processing_events pe JOIN facility_receipts fr ON fr.id=pe.receipt_id
+      JOIN facilities f ON f.id=fr.facility_id JOIN waste_reports r ON r.id=fr.report_id
+      ORDER BY pe.processed_at DESC,pe.id DESC LIMIT 500`).all();
+    const pending = db.prepare(`SELECT fr.id receipt_id,fr.report_id,fr.facility_id,fr.actual_weight_kg received_weight_kg,fr.received_at,
+      f.name facility_name,f.is_demo facility_is_demo,r.category,r.district,r.is_demo report_is_demo,
+      COALESCE(SUM(pe.actual_weight_kg),0) processed_weight_kg
+      FROM facility_receipts fr JOIN facilities f ON f.id=fr.facility_id JOIN waste_reports r ON r.id=fr.report_id
+      LEFT JOIN facility_processing_events pe ON pe.receipt_id=fr.id
+      WHERE fr.status='received' GROUP BY fr.id ORDER BY fr.received_at DESC,fr.id DESC LIMIT 500`).all();
+    res.json({ events: rows, receipts: pending, timeZone: 'Asia/Kolkata' });
+  } catch (error) { next(error); }
+};
+
+export const recordFacilityProcessing = (req, res, next) => {
+  try {
+    const receiptId = Number.parseInt(req.params.receiptId, 10);
+    const eventId = String(req.body?.clientEventId || '').trim();
+    const weight = req.body?.actualWeightKg === '' || req.body?.actualWeightKg == null ? NaN : Number(req.body.actualWeightKg);
+    const note = String(req.body?.note || '').trim().slice(0, 500);
+    if (!Number.isInteger(receiptId) || receiptId < 1 || eventId.length < 8 || eventId.length > 120) throw new AppError('A valid receipt and processing event id are required.', 400, 'VALIDATION_ERROR');
+    if (!Number.isFinite(weight) || weight <= 0 || weight > 1000000) throw new AppError('Enter a measured processed weight greater than zero.', 400, 'VALIDATION_ERROR');
+    const db = getDatabase();
+    const receipt = db.prepare(`SELECT fr.*,r.is_demo report_is_demo,f.is_demo facility_is_demo FROM facility_receipts fr
+      JOIN waste_reports r ON r.id=fr.report_id JOIN facilities f ON f.id=fr.facility_id WHERE fr.id=?`).get(receiptId);
+    if (!receipt || receipt.status !== 'received') throw new AppError('Only a confirmed facility receipt can be processed.', 409, 'INVALID_TRANSITION');
+    const existing = db.prepare('SELECT * FROM facility_processing_events WHERE receipt_id=? AND client_event_id=?').get(receiptId, eventId);
+    if (existing) return res.status(200).json({ event: existing, duplicate: true });
+    const result = db.transaction(() => {
+      const prior = db.prepare('SELECT COALESCE(SUM(actual_weight_kg),0) total FROM facility_processing_events WHERE receipt_id=?').get(receiptId).total;
+      if (receipt.actual_weight_kg !== null && prior + weight > receipt.actual_weight_kg + 0.0001) throw new AppError('Measured processing cannot exceed the measured received weight.', 409, 'PROCESSING_WEIGHT_EXCEEDED');
+      const now = new Date().toISOString();
+      const inserted = db.prepare(`INSERT INTO facility_processing_events(receipt_id,client_event_id,actual_weight_kg,processed_at,processed_by,note)
+        VALUES(?,?,?,?,?,?)`).run(receiptId, eventId, weight, now, req.user.id, note || null);
+      return { id: Number(inserted.lastInsertRowid), receiptId, actualWeightKg: weight, processedAt: now, processedBy: req.user.id, note: note || null };
+    })();
+    res.status(201).json({ event: result });
+  } catch (error) { next(error); }
+};
+
+export const getFacilityOperations = (_req, res, next) => {
+  try {
+    const db = getDatabase();
+    const summary = db.prepare(`SELECT SUM(CASE WHEN is_active=1 AND status='operational' THEN 1 ELSE 0 END) available,
+      SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) closed,
+      SUM(CASE WHEN is_active=1 AND capacity_kg IS NULL THEN 1 ELSE 0 END) unknown_capacity,
+      SUM(CASE WHEN is_active=1 AND capacity_available_kg IS NULL THEN 1 ELSE 0 END) unknown_availability,
+      SUM(CASE WHEN is_active=1 AND capacity_available_kg<=0 THEN 1 ELSE 0 END) limited_capacity FROM facilities`).get();
+    const receipts = db.prepare(`SELECT fr.*, f.name facility_name FROM facility_receipts fr LEFT JOIN facilities f ON f.id=fr.facility_id ORDER BY fr.created_at DESC`).all();
+    const pending = db.prepare(`SELECT r.id report_id,r.category,r.collected_at,a.id assignment_id FROM waste_reports r JOIN report_assignments a ON a.report_id=r.id AND a.is_active=1 WHERE r.status='collected' AND NOT EXISTS(SELECT 1 FROM facility_receipts fr WHERE fr.assignment_id=a.id)`).all();
+    const quantities = db.prepare(`SELECT SUM(CASE WHEN fr.status='received' THEN fr.actual_weight_kg END) receivedKg,
+      (SELECT SUM(pe.actual_weight_kg) FROM facility_processing_events pe JOIN facility_receipts pr ON pr.id=pe.receipt_id WHERE pr.status='received') processedKg
+      FROM facility_receipts fr`).get();
+    res.json({ summary, receipts, pendingReceipts: pending, quantities });
+  } catch(error) { next(error); }
+};
+
+export const getFacilityChangeHistory = (req, res, next) => {
+  try {
+    const facilityId = parseFacilityId(req.params.id);
+    const db = getDatabase();
+    const rows = db.prepare(`SELECT h.id,h.facility_id,h.change_type,h.details_json,h.created_at,u.id actor_id,u.full_name actor_name
+      FROM facility_change_history h LEFT JOIN users u ON u.id=h.actor_id WHERE h.facility_id=? ORDER BY h.created_at DESC,h.id DESC`).all(facilityId);
+    res.json({ changes: rows.map((row) => ({ id: row.id, facilityId: row.facility_id, type: row.change_type, details: JSON.parse(row.details_json || '{}'), actor: row.actor_id ? { id: row.actor_id, name: row.actor_name } : null, createdAt: row.created_at })) });
+  } catch(error) { next(error); }
 };

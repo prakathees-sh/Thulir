@@ -64,6 +64,15 @@ export const migrateM4Columns = (db) => {
   }
 };
 
+export const migrateL1ReportLifecycle = (db) => {
+  const info = db.prepare('PRAGMA table_info(waste_reports)').all();
+  if (!info.length) return;
+  const cols = new Set(info.map((c) => c.name));
+  addColumnIfMissing(db, 'waste_reports', cols, 'collection_outcome', "TEXT NOT NULL DEFAULT 'none'");
+  addColumnIfMissing(db, 'waste_reports', cols, 'collection_exception_reason', 'TEXT');
+  db.prepare("UPDATE waste_reports SET collection_outcome='complete' WHERE collection_outcome='none' AND status IN ('collected','resolved')").run();
+};
+
 export const migrateFacilitiesColumns = (db) => {
   const tableInfo = db.prepare('PRAGMA table_info(facilities)').all();
   if (tableInfo.length === 0) return;
@@ -84,6 +93,113 @@ export const migrateFacilitiesColumns = (db) => {
   addColumnIfMissing(db, 'facilities', cols, 'verification_status', "TEXT NOT NULL DEFAULT 'unverified'");
   addColumnIfMissing(db, 'facilities', cols, 'source_url', 'TEXT');
   addColumnIfMissing(db, 'facilities', cols, 'last_verified_at', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'opening_days', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'temporary_closure_reason', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'expected_reopening_at', 'TEXT');
+  addColumnIfMissing(db, 'facilities', cols, 'capacity_available_kg', 'REAL');
+  addColumnIfMissing(db, 'facilities', cols, 'capacity_kg', 'REAL');
+};
+
+export const migrateL3FacilityOperations = (db) => {
+  db.exec(`CREATE TABLE IF NOT EXISTS facility_change_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, facility_id INTEGER NOT NULL, actor_id INTEGER,
+    change_type TEXT NOT NULL, details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    FOREIGN KEY(facility_id) REFERENCES facilities(id) ON DELETE RESTRICT,
+    FOREIGN KEY(actor_id) REFERENCES users(id) ON DELETE SET NULL
+  );
+  CREATE TABLE IF NOT EXISTS facility_receipts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, report_id INTEGER NOT NULL, assignment_id INTEGER,
+    facility_id INTEGER, status TEXT NOT NULL CHECK(status IN ('received','rejected')),
+    received_at TEXT, rejected_at TEXT, rejection_reason TEXT, received_by INTEGER,
+    actual_weight_kg REAL CHECK(actual_weight_kg IS NULL OR actual_weight_kg >= 0),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    FOREIGN KEY(report_id) REFERENCES waste_reports(id) ON DELETE RESTRICT,
+    FOREIGN KEY(assignment_id) REFERENCES report_assignments(id) ON DELETE SET NULL,
+    FOREIGN KEY(facility_id) REFERENCES facilities(id) ON DELETE SET NULL,
+    FOREIGN KEY(received_by) REFERENCES users(id) ON DELETE SET NULL
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_facility_receipts_assignment ON facility_receipts(assignment_id) WHERE assignment_id IS NOT NULL;
+  CREATE INDEX IF NOT EXISTS idx_facility_receipts_status ON facility_receipts(status, created_at);
+  CREATE INDEX IF NOT EXISTS idx_facility_change_history_facility ON facility_change_history(facility_id, created_at);`);
+};
+
+export const migrateL5Rewards = (db) => {
+  db.exec(`CREATE TABLE IF NOT EXISTS reward_settings (
+    user_id INTEGER PRIMARY KEY, display_name TEXT NOT NULL, leaderboard_opt_out INTEGER NOT NULL DEFAULT 0 CHECK(leaderboard_opt_out IN (0,1)),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+  );
+  CREATE TABLE IF NOT EXISTS reward_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, citizen_id INTEGER NOT NULL, client_event_id TEXT NOT NULL,
+    source TEXT NOT NULL CHECK(source IN ('camera_estimate','facility_receipt','manual_review','correction')),
+    source_assignment_id INTEGER, report_id INTEGER, category TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','confirmed','rejected','corrected')),
+    points INTEGER NOT NULL DEFAULT 0, review_note TEXT, reviewed_by INTEGER, reviewed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    confirmed_at TEXT, correction_reason TEXT,
+    UNIQUE(citizen_id,client_event_id), UNIQUE(source_assignment_id),
+    FOREIGN KEY(citizen_id) REFERENCES users(id) ON DELETE RESTRICT,
+    FOREIGN KEY(source_assignment_id) REFERENCES report_assignments(id) ON DELETE SET NULL,
+    FOREIGN KEY(report_id) REFERENCES waste_reports(id) ON DELETE SET NULL,
+    FOREIGN KEY(reviewed_by) REFERENCES users(id) ON DELETE SET NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_reward_events_citizen_status ON reward_events(citizen_id,status,confirmed_at);
+  CREATE INDEX IF NOT EXISTS idx_reward_events_created ON reward_events(created_at,status);
+  CREATE TABLE IF NOT EXISTS reward_config (
+    config_key TEXT PRIMARY KEY, value_int INTEGER NOT NULL CHECK(value_int >= 0),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    updated_by INTEGER, FOREIGN KEY(updated_by) REFERENCES users(id) ON DELETE SET NULL
+  );
+  INSERT OR IGNORE INTO reward_config(config_key,value_int) VALUES
+    ('points_per_event',10),('daily_confirmed_limit',3),('green_start_events',5),
+    ('consistent_days',3),('bloom_events',30),('sprout_events',1),('young_plant_events',5),('mature_plant_events',15);`);
+};
+
+export const migrateL6ReportSubmissionId = (db) => {
+  const hasColumn = db.prepare('PRAGMA table_info(waste_reports)').all().some((column) => column.name === 'client_submission_id');
+  if (!hasColumn) db.exec('ALTER TABLE waste_reports ADD COLUMN client_submission_id TEXT');
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_waste_reports_citizen_submission
+    ON waste_reports(citizen_id, client_submission_id)
+    WHERE client_submission_id IS NOT NULL`);
+};
+
+export const migrateL7OperationalAnalytics = (db) => {
+  const assignmentInfo = db.prepare('PRAGMA table_info(report_assignments)').all();
+  if (assignmentInfo.length) {
+    const columns = new Set(assignmentInfo.map((column) => column.name));
+    addColumnIfMissing(db, 'report_assignments', columns, 'collection_outcome', 'TEXT');
+    addColumnIfMissing(db, 'report_assignments', columns, 'collection_exception_reason', 'TEXT');
+  }
+  db.exec(`CREATE TABLE IF NOT EXISTS facility_processing_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    receipt_id INTEGER NOT NULL,
+    client_event_id TEXT NOT NULL,
+    actual_weight_kg REAL NOT NULL CHECK(actual_weight_kg >= 0),
+    processed_at TEXT NOT NULL,
+    processed_by INTEGER,
+    note TEXT,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+    UNIQUE(receipt_id, client_event_id),
+    FOREIGN KEY(receipt_id) REFERENCES facility_receipts(id) ON DELETE RESTRICT,
+    FOREIGN KEY(processed_by) REFERENCES users(id) ON DELETE SET NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_facility_processing_receipt_date ON facility_processing_events(receipt_id,processed_at);
+  CREATE TABLE IF NOT EXISTS reward_event_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_id INTEGER NOT NULL,
+    actor_id INTEGER,
+    action TEXT NOT NULL CHECK(action IN ('confirmed','rejected','corrected')),
+    previous_status TEXT NOT NULL,
+    previous_points INTEGER NOT NULL,
+    next_status TEXT NOT NULL,
+    next_points INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(event_id) REFERENCES reward_events(id) ON DELETE RESTRICT,
+    FOREIGN KEY(actor_id) REFERENCES users(id) ON DELETE SET NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_reward_event_history_event_date ON reward_event_history(event_id,created_at);`);
 };
 
 export const migrateOrganizationRegistryColumns = (db) => {
