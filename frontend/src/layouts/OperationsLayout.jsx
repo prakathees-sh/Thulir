@@ -80,7 +80,7 @@ export default function OperationsLayout({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
-            <div className="hidden sm:block"><ServiceStatus status={serviceStatus} /></div>
+            {demoMode ? <span role="status" className="rounded-full border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900">Demo Mode</span> : <div className="hidden sm:block"><ServiceStatus status={serviceStatus} /></div>}
           </div>
         </header>
 

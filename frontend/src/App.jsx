@@ -245,6 +245,7 @@ export default function App() {
           activeItem={activeOpsItem}
           user={user}
           demoMode={Boolean(user.isDemo)}
+          onSignOut={handleSignOut}
           onSelectNav={(id) => {
             setSelectedAdminReportId(null);
             setSelectedCollectorTaskId(null);
