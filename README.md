@@ -6,6 +6,8 @@
 
 [![Live Demo](https://img.shields.io/badge/Live_Demo-Open_Thulir-236b48?style=for-the-badge)](https://thulir-psi.vercel.app/)
 
+**Website:** <https://thulir-psi.vercel.app>
+
 ![React](https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white)
 ![Vite](https://img.shields.io/badge/Vite-Frontend-646cff?logo=vite&logoColor=white)
 ![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?logo=nodedotjs&logoColor=white)
@@ -20,6 +22,15 @@ Thulir connects residents reporting waste with the people and teams responsible 
 > **Demo and readiness:** The public demo is available at [thulir-psi.vercel.app](https://thulir-psi.vercel.app/). The repository contains a Render and Vercel deployment setup, but full hosted workflows have not been verified. Production administrator onboarding is blocked pending maintainer approval; private Blob storage and hosted end-to-end checks are also pending. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## What Thulir does
+
+### Supported roles
+
+| Role | Main capabilities |
+| --- | --- |
+| Citizen | Submit and track waste reports, find drop-off facilities, view confirmed rewards and manage leaderboard privacy. |
+| Administrator | Review reports and evidence, manage priorities and dispatch, assign field work, oversee workforce and facilities, and review analytics and rewards. |
+| Collector | Review assigned tasks, record collection progress and evidence, and report operational issues. |
+| Organisation | Receive and respond to service requests and dispatches allowed by the organisation role. |
 
 ### Citizen experience
 
@@ -41,6 +52,30 @@ Thulir connects residents reporting waste with the people and teams responsible 
 - Confirmed reward events drive points, plant progression, achievements, and leaderboard entries. Citizens can manage leaderboard privacy settings.
 - The separate AR Companion includes image classification and a live camera vision prototype. Camera-derived disposal estimates remain pending review; camera output does not directly award points.
 - English, Tamil, and Hindi are available in the main website and companion.
+
+## Public demo experience
+
+The demo identities below are public presentation accounts. They are **not production accounts** and are entered in the existing sign-in form; there are no separate demo sign-in buttons.
+
+| Demo role | Email | Password |
+| --- | --- | --- |
+| Citizen | `citizen@demo.thulir` | `ThulirDemo123` |
+| Administrator | `admin@demo.thulir` | `ThulirDemo123` |
+
+### Citizen demo
+
+The citizen demo opens the Thulir citizen dashboard with fictional reports, status summaries, reward points, plant progress, and achievements. It is intended for viewing those sample records; report submission and account-backed services are not enabled in this demo view.
+
+### Administrator demo
+
+The administrator demo opens a navigable workspace. Its sidebar includes Overview, Analytics, Reward Reviews, Reports, Report Map, Assignments, Workforce, Dispatch Queue, Facilities, Organisations, Admin Accounts, and Account. Its sample records are shared across sections, so report and assignment counts follow the same local dataset.
+
+- Search and filter sample reports, open report details, change a report status, and assign a fictional collector.
+- Review or reject fictional reward requests and view their review history.
+- Inspect workforce, team coverage, facility capacity, organisation registry entries, analytics, and report locations on the demo map.
+- The Account page includes **Reset Demo Data**, which restores the initial sample dataset.
+
+Demo dashboard data and admin changes are stored in browser local storage and persist across refreshes. Signing out clears the demo session; resetting sample data is separate. Demo dashboards do not read or write real citizen records, production account records, or production workflow data. **Demo Mode** is labeled in the workspace so it is distinct from production behavior.
 
 ## Technology
 
@@ -71,6 +106,17 @@ flowchart LR
 ```
 
 The companion is built from `companion/` and mounted at `/ar/` in the planned Vercel routing. Its production build uses `VITE_BASE_PATH=/ar/`; frontend rewrites route `/api` to Render and `/ar` to the companion project. Review [frontend/vercel.json](frontend/vercel.json), [companion/vercel.json](companion/vercel.json), and [render.yaml](render.yaml) when configuring provider projects.
+
+### Deployment platforms
+
+| Component | Platform / runtime | Repository configuration |
+| --- | --- | --- |
+| Main frontend | Vercel, React + Vite static build | `frontend/` and `frontend/vercel.json` |
+| API backend | Render, Node.js + Express | `backend/` and the Render service template in `render.yaml` |
+| Production database | PostgreSQL, accessed by the backend | `DATABASE_URL` and versioned migrations under `backend/src/db/postgresMigrations/` |
+| Local development database | SQLite via `better-sqlite3` | Used by the backend when running locally without `DATABASE_URL` |
+
+The live website URL is listed above. The checked-in Render and Vercel routing files still contain deployment setup that must be checked against provider projects. A live website address does not establish that every hosted API workflow is healthy or production-ready.
 
 ## Repository layout
 
@@ -183,6 +229,8 @@ The repository is organized for three provider projects:
 `frontend/vercel.json` contains the website's `/api` and `/ar` rewrite destinations. Confirm each destination against the actual provider hosts before building or launching. `render.yaml` is a service template and does not create a PostgreSQL database. No credentials belong in tracked configuration.
 
 Production startup requires PostgreSQL and does not fall back to SQLite. Database migrations are versioned under `backend/src/db/postgresMigrations/`. The documented first-administrator workflow is not implemented for a fresh production database and is **blocked pending maintainer approval**. Do not use development seed accounts or default credentials in production. Real private Blob access, provider TLS, and hosted end-to-end behavior have not been verified. See [DEPLOYMENT.md](DEPLOYMENT.md) for the M4 sequence and detailed checks.
+
+Production CORS and hosted cross-origin cookie behavior have not been verified; the configuration examples in this README are setup guidance, not confirmation that the production CORS issue is resolved. Keep demo mode separate from production workflows and never use the public demo credentials as production credentials.
 
 After a backend is configured, check its health at:
 
