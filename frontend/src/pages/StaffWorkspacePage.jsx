@@ -21,6 +21,7 @@ const AdminAnalyticsPage = lazy(() => import('./admin/AdminAnalyticsPage.jsx'));
 const AdminRewardReviewsPage = lazy(() => import('./admin/AdminRewardReviewsPage.jsx'));
 const AdminMapPage = lazy(() => import('./admin/AdminMapPage.jsx'));
 const AdminAccountsPage = lazy(() => import('./admin/AdminAccountsPage.jsx'));
+const DemoAdminSection = lazy(() => import('./admin/DemoAdminSection.jsx'));
 
 export default function StaffWorkspacePage({
   activeItem,
@@ -33,11 +34,12 @@ export default function StaffWorkspacePage({
   selectedCollectorTaskId,
   onOpenCollectorTask,
   onCloseCollectorTask,
+  onSignOut,
 }) {
   const { t } = useTranslation();
 
   if (demoMode && user.role === 'admin') {
-    return <AdminDashboardPage user={user} onOpenReport={() => {}} onSelectNav={() => {}} demoMode />;
+    return <DemoAdminSection activeId={activeItem.id} user={user} onSignOut={onSignOut} />;
   }
 
   if (activeItem.isAccount) {
