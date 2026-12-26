@@ -405,15 +405,29 @@ test('runs PostgreSQL-backed citizen, dispatch, facility, reward, analytics, and
     assert.equal((await call(`/api/media?url=${encodeURIComponent(mediaUrl)}`, 'GET', undefined, reportCitizen.cookie)).response.status, 404);
     const authorizedMediaUrl = 'https://mapped.private.blob.vercel-storage.com/test/authorized.jpg';
     await db.query('UPDATE waste_reports SET image_path=$1 WHERE id=$2', [authorizedMediaUrl, submittedBody.report.id]);
-    app.set('privateBlobReader', async () => ({ statusCode: 200, blob: { contentType: 'text/plain', size: 18 }, stream: new Blob(['test private media']).stream() }));
+    let privateBlobReadCount = 0;
+    app.set('privateBlobReader', async () => {
+      privateBlobReadCount += 1;
+      return { statusCode: 200, blob: { contentType: 'text/plain', size: 18 }, stream: new Blob(['test private media']).stream() };
+    });
     const authorizedMedia = await fetch(`${base}/api/media?url=${encodeURIComponent(authorizedMediaUrl)}`, { headers: { cookie: reportCitizen.cookie } });
     assert.equal(authorizedMedia.status, 200);
     assert.equal(await authorizedMedia.text(), 'test private media');
+    const otherCitizen = await call('/api/auth/register', 'POST', { fullName: 'Other Media Citizen', email: 'other-media-citizen@thulir.test', password: 'citizen-password' });
+    const deniedMedia = await fetch(`${base}/api/media?url=${encodeURIComponent(authorizedMediaUrl)}`, { headers: { cookie: otherCitizen.cookie } });
+    assert.equal(deniedMedia.status, 404);
+    assert.equal(privateBlobReadCount, 1);
     const missingMediaUrl = 'https://mapped.private.blob.vercel-storage.com/test/missing.jpg';
     await db.query('UPDATE waste_reports SET image_path=$1 WHERE id=$2', [missingMediaUrl, submittedBody.report.id]);
     app.set('privateBlobReader', async () => ({ statusCode: 404 }));
     const missingMedia = await fetch(`${base}/api/media?url=${encodeURIComponent(missingMediaUrl)}`, { headers: { cookie: reportCitizen.cookie } });
     assert.equal(missingMedia.status, 404);
+    const failedMediaUrl = 'https://mapped.private.blob.vercel-storage.com/test/provider-failure.jpg';
+    await db.query('UPDATE waste_reports SET image_path=$1 WHERE id=$2', [failedMediaUrl, submittedBody.report.id]);
+    app.set('privateBlobReader', async () => { throw new Error('Mock Blob provider unavailable'); });
+    const failedMedia = await fetch(`${base}/api/media?url=${encodeURIComponent(failedMediaUrl)}`, { headers: { cookie: reportCitizen.cookie } });
+    assert.equal(failedMedia.status, 500);
+    assert.equal((await failedMedia.json()).code, 'INTERNAL_ERROR');
     app.set('privateBlobReader', null);
 
     const health = await call('/api/health');

@@ -48,12 +48,14 @@ Backend scripts are defined in `backend/package.json`. Node 20 or newer is recom
 | `CORS_ORIGINS` | Exact browser origins, comma separated; no wildcard |
 | `SESSION_COOKIE_NAME` | Optional; defaults to `ecotrack_session` |
 | `SESSION_TTL_HOURS` | Optional; defaults to 24 |
-| `BLOB_STORE_ID` | Private Vercel Blob store identifier for runtime access |
-| `BLOB_READ_WRITE_TOKEN` | Private Blob token for trusted migration tooling and non-OIDC runtime access; never expose to browser variables |
+| `BLOB_READ_WRITE_TOKEN` | Required on the planned Render backend for private Blob uploads, reads, and the one-time upload migration; configure as a secret and never expose to browser variables |
+| `BLOB_STORE_ID` | Only needed if the backend itself runs on Vercel and uses Vercel OIDC; it is not needed for the planned Render backend when a private Blob token is configured |
 | `FRONTEND_ORIGIN` | Optional frontend origin used by companion integration/configuration |
-| `VITE_API_BASE_URL` | Frontend API origin; prefer a same-origin `/api` proxy in production |
+| `VITE_API_BASE_URL` | Optional frontend API base; leave unset when the Vercel website has a same-origin `/api/*` rewrite to Render |
 | `VITE_APP_NAME` | Optional frontend brand label |
 | `VITE_AR_COMPANION_URL` | Optional same-origin companion path, expected to be `/ar/` after proxy setup |
+
+For the planned Render service, set `NODE_ENV=production`, `DATABASE_URL`, exact `CORS_ORIGINS`, and `BLOB_READ_WRITE_TOKEN`. Render supplies `PORT`. `BLOB_STORE_ID` and `VERCEL_OIDC_TOKEN` are not Render configuration. For the Vercel-hosted website, do not set a Blob token or database URL in any `VITE_*` variable. The separate upload migration command needs the same private Blob token only in its trusted one-time process environment.
 
 Do not put `DATABASE_URL`, Blob tokens, or other credentials in any `VITE_*` variable. Keep `.env` files out of Git.
 
@@ -111,7 +113,7 @@ The planned architecture is a Vercel website and companion behind a same-origin 
 | AR Companion on Vercel | Separate project at `/home/arch/tulidar/companion` | `npm run build` | Vite `dist`; `vercel.json` supplies SPA fallback |
 | Private image store | Vercel Blob private store | Not part of frontend build | Backend-only authenticated reads |
 
-`/api/health` reports database connectivity and schema readiness. Vercel project roots and domains are not configured in this repository. No `render.yaml` is supplied because the final database identifiers, service names, and secrets do not exist yet.
+`/api/health` reports database connectivity and schema readiness. Vercel project roots and domains are not configured in this repository. The checked-in website and companion `vercel.json` files currently provide only SPA fallbacks; they do not yet proxy `/api/*` to Render or mount the companion under `/ar`. The backend `vercel.json` describes Express on Vercel, while the documented target is Render. No `render.yaml` is supplied because the final database identifiers, service names, and secrets do not exist yet. These files are templates/configuration gaps, not deploy-ready provider wiring.
 
 ### Authentication and companion routing
 
