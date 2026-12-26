@@ -1,273 +1,212 @@
-# Thulir
+<div align="center">
 
-**Report. Resolve. Renew.**
+# 🌱 Thulir
 
-Thulir is a citizen-engagement and waste-management platform for reporting waste, coordinating collection, finding suitable drop-off facilities, and tracking verified community rewards. Citizens can submit reports with photos and map locations; collectors and administrators use role-specific workspaces to review, assign, and progress those reports.
+### Community-powered waste reporting and collection coordination.
 
-The project addresses a practical coordination gap: residents need a clear way to report waste, while collection teams need usable location and status information to act on reports. Thulir brings those workflows, operational reporting, and a server-reviewed rewards experience together in one web application. It is a local development and demonstration project; it is not currently production-deployable.
+[![Live Demo](https://img.shields.io/badge/Live_Demo-Open_Thulir-236b48?style=for-the-badge)](https://thulir-psi.vercel.app/)
 
-## Contents
+![React](https://img.shields.io/badge/React-19-149eca?logo=react&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-Frontend-646cff?logo=vite&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-20%2B-339933?logo=nodedotjs&logoColor=white)
+![Express](https://img.shields.io/badge/Express-API-111111?logo=express&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-Local_Development-003b57?logo=sqlite&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Production_Runtime-4169e1?logo=postgresql&logoColor=white)
 
-- [Features](#features)
-- [Workflows](#workflows)
-- [Maps and location](#maps-and-location)
-- [AR Companion](#ar-companion)
-- [Growth and Rewards](#growth-and-rewards)
-- [Operational analytics](#operational-analytics)
-- [Technology stack](#technology-stack)
-- [Architecture](#architecture)
-- [Repository structure](#repository-structure)
-- [Local setup](#local-setup)
-- [Environment variables](#environment-variables)
-- [Tests and builds](#tests-and-builds)
-- [Deployment readiness and limitations](#deployment-readiness-and-limitations)
-- [Roadmap](#roadmap)
-- [Screenshots](#screenshots)
-- [Team](#team)
+</div>
 
-## Features
+Thulir connects residents reporting waste with the people and teams responsible for reviewing and collecting it. The application brings report intake, location and status tracking, operational assignment, drop-off facility discovery, and reviewed community rewards into one role-based platform.
 
-- Citizen registration and sign-in, waste reports with photos and coordinates, report status tracking, and nearby facility recommendations.
-- Separate administrator, collector, and organisation workspaces with role-controlled operations.
-- Admin report review, priority, assignment and dispatch workflows; workforce, team, shift, facility, and organisation management.
-- Interactive report maps, a citizen location picker, and public drop-off site discovery.
-- A separate camera companion with image classification and live waste/bin detection prototypes.
-- Server-backed confirmed reward points, plant progression, achievements, pending claims, leaderboard settings, and weekly/all-time leaderboards.
-- Operational analytics for report and collection lifecycles, category and zone filters, facility processing, and measured versus estimated quantities.
-- English, Tamil, and Hindi interface translations in the website and companion.
+> **Demo and readiness:** The public demo is available at [thulir-psi.vercel.app](https://thulir-psi.vercel.app/). The repository contains a Render and Vercel deployment setup, but full hosted workflows have not been verified. Production administrator onboarding is blocked pending maintainer approval; private Blob storage and hosted end-to-end checks are also pending. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
-Some organisation and facility records are explicitly marked as demonstration data. They do not represent real public services, partners, or confirmed drop-off locations.
+## What Thulir does
 
-## Workflows
+### Citizen experience
 
-### Citizen
+- Create waste reports with a description, category, photo, and selected location.
+- Track report status and view report details.
+- Find nearby facilities compatible with a report when verified facility data is available.
+- View confirmed reward points, plant growth, achievements, and leaderboard settings.
 
-1. Register or sign in as a citizen.
-2. Submit a waste report with a category, description, photo, and selected map coordinates. Location can be chosen on the map, adjusted by dragging the marker, entered manually, or requested from the device when permission is granted.
-3. Follow the report through the status shown in My Reports and the report detail view.
-4. Review nearby compatible facilities when verified public facility data is available.
-5. View confirmed points, plant stage, achievements, pending claims, and leaderboard settings in Growth & Rewards.
+### Operations and service coordination
 
-### Collector
+- **Administrators** review reports and evidence, manage priorities and duplicates, verify or reject reports, assign collectors, dispatch work, and resolve or reopen reports.
+- **Administrators** manage workers, teams, shifts, organisations, and facility records, and review operational analytics.
+- **Collectors** view assigned work, verify assignment references, record collection progress and evidence, and report operational issues.
+- **Organisations** respond to dispatches and organisation requests within their existing role permissions.
+- Some facility and organisation records are demonstration data. They are not confirmed real-world partners or services.
 
-1. Sign in with an assigned collector account.
-2. Review assigned tasks and their report locations.
-3. Verify the assignment reference, start collection, and submit collection evidence or report an operational issue through the permitted workflow.
-4. Track the task’s current status. Final report and reward outcomes remain subject to the configured server-side workflow and review.
+### Growth and AR Companion
 
-### Administrator
+- Confirmed reward events drive points, plant progression, achievements, and leaderboard entries. Citizens can manage leaderboard privacy settings.
+- The separate AR Companion includes image classification and a live camera vision prototype. Camera-derived disposal estimates remain pending review; camera output does not directly award points.
+- English, Tamil, and Hindi are available in the main website and companion.
 
-1. Sign in through the Admin Portal.
-2. Review citizen reports, inspect their stored locations and evidence, and apply permitted verification, rejection, priority, assignment, and resolution actions.
-3. Manage workers, teams, shifts, dispatches, organisations, and facility records.
-4. Review pending camera-derived reward estimates and confirm, reject, or correct them through the reward review workflow.
-5. Use operational dashboards, map layers, lifecycle analytics, and facility processing summaries.
+## Technology
 
-Public registration grants the citizen role only. Admin and collector accounts are provisioned through local development seed commands or administrator-controlled workflows; no credentials are published in this README.
-
-## Maps and location
-
-The application uses the coordinates stored with each report; invalid or missing coordinates are not replaced with a fabricated report location. Citizens can select a point on the report form, enter coordinates manually, or use browser geolocation. Geolocation requires browser permission and may be unavailable or time out.
-
-The administrator intelligence map uses **MapLibre GL JS** with the public **OpenFreeMap** Positron and Dark style endpoints. Leaflet maps, including location picking and facility views, use the public **OpenStreetMap raster tile** endpoint. No paid map service or application map token is configured. Map tile availability depends on the external public tile services and their usage policies.
-
-## AR Companion
-
-The AR Companion is a separate React/Vite project, not a directory in this repository. In the current development workspace its checkout is at `/home/arch/tulidar/companion`; that path is machine-specific. The companion has a root launch route at `http://localhost:5174/` and proxies `/api` requests to the Thulir backend on port `5000`.
-
-The companion includes a still-image CLIP classification flow and a live camera prototype using Grounding DINO object detection and English bin-label OCR. Model downloads and inference run in the browser. Results are suggestions: model scores are not calibrated confidence values, bin labels in Tamil and Hindi are not currently recognized, and real-world detection accuracy has not been validated.
-
-A camera observation can submit a **pending estimate** when a citizen session is present. Camera detection does not prove successful disposal and does not directly award points. Points and plant progression come from backend-confirmed reward events after the configured review workflow. Local-only companion demo state is distinct from server-confirmed rewards. The companion does not upload sampled camera frames; on mobile devices, camera access requires a secure context such as HTTPS (localhost is allowed by browsers for development).
-
-## Growth and Rewards
-
-The rewards page uses backend data for confirmed points, plant stage and progress, achievements, reward activity, pending claims, leaderboard entries, and privacy settings. The five displayed plant stages are Seed, Sprout, Young Plant, Mature Plant, and Bloom. Progress is based on the configured server reward progression and confirmed activity.
-
-Camera estimates stay pending until reviewed. Rejected or pending events do not count as confirmed points or plant growth. The leaderboard supports weekly and all-time views and respects the citizen’s opt-out setting. Any local companion demo progress is labelled separately and is not an account reward balance.
-
-## Operational analytics
-
-Administrators can filter operational analytics by date range, zone, category, and demo-record inclusion. The analytics distinguish report and collection lifecycle counts, citizen-entered estimated quantities, facility-received measured quantities, and facility-processed measured quantities. Missing measured weights remain unavailable rather than being presented as measured data. Analytics and staff actions require their existing authenticated roles.
-
-## Technology stack
-
-| Area | Technology |
+| Layer | Technologies |
 | --- | --- |
-| Main web app | React, Vite, Tailwind CSS, custom hash-based navigation, i18next |
-| Maps and charts | MapLibre GL JS, React Leaflet/Leaflet, Recharts, OpenFreeMap styles, OpenStreetMap raster tiles |
+| Main website | React, Vite, Tailwind CSS, i18next, Lucide React |
+| Maps and charts | Leaflet, React Leaflet, MapLibre GL, Recharts |
 | API | Node.js, Express, cookie-based sessions |
-| Local database | SQLite via `better-sqlite3`, with additive migrations |
-| Image and upload support | Multer; local development uploads; optional private Vercel Blob integration is present but not configured by this repository |
-| AR Companion | Separate React/Vite app; Transformers.js CLIP and Grounding DINO plus Tesseract.js loaded from public CDNs |
-| Tests | Node.js built-in test runner (`node --test`) |
+| Local development data | SQLite with `better-sqlite3` |
+| Production database path | PostgreSQL with `pg` and versioned migrations |
+| Private media integration | Vercel Blob through the backend; provider setup is pending |
+| AR Companion | Separate React and Vite application; browser-based vision and OCR integrations |
+| Automated tests | Node.js built-in test runner |
 
 ## Architecture
 
+The website and companion use the Express API for authenticated workflows. Locally, Vite proxies API requests to the backend. The backend uses SQLite for local development and requires PostgreSQL in production. Report media is served through backend authorization; production private Blob storage still needs provider configuration and hosted verification.
+
 ```mermaid
 flowchart LR
-  Citizen[Citizen browser] --> Web[Thulir React web app]
-  Staff[Admin and collector browsers] --> Web
-  Web -->|JSON API and session cookie| API[Express API]
-  Web -->|MapLibre styles| OFM[OpenFreeMap]
-  Web -->|Leaflet raster tiles| OSM[OpenStreetMap tiles]
-  Web -->|same-host dev link or configured same-origin path| Companion[Separate AR Companion]
-  Companion -->|/api requests and citizen session| API
-  Companion -->|model and OCR downloads| CDN[Public model CDNs]
-  API --> DB[(Local SQLite database)]
-  API --> Uploads[Local uploads directory]
-  Admin[Administrator review] -->|confirm, reject, or correct pending estimate| API
+    Citizen[Citizens, staff, and organisations] --> Web[React website<br/>Vercel project: frontend]
+    Web -->|/api and session cookie| API[Express API<br/>Render project: backend]
+    API --> Local[(SQLite in local development)]
+    API --> Prod[(PostgreSQL in production)]
+    API -. planned private media .-> Blob[Vercel Blob]
+    Web -->|same-origin /ar path| AR[AR Companion<br/>Vercel project: companion]
+    AR -->|relative /api requests| API
 ```
 
-In local development, Vite proxies website API and upload requests to `http://localhost:5000`. The companion has its own Vite proxy to the same API. The companion launch in a production website is intentionally limited to a configured **same-origin** path so the existing citizen session can be used; cross-origin identity bridging is not implemented.
+The companion is built from `companion/` and mounted at `/ar/` in the planned Vercel routing. Its production build uses `VITE_BASE_PATH=/ar/`; frontend rewrites route `/api` to Render and `/ar` to the companion project. Review [frontend/vercel.json](frontend/vercel.json), [companion/vercel.json](companion/vercel.json), and [render.yaml](render.yaml) when configuring provider projects.
 
-## Repository structure
+## Repository layout
 
 ```text
 .
-├── README.md
-├── DEPLOYMENT.md
 ├── backend/
-│   ├── src/                 # Express API, controllers, routes, database and migrations
-│   ├── tests/               # API and domain integration tests
-│   ├── .env.example
+│   ├── src/                     Express API, database adapters, migrations, routes
+│   ├── tests/                   Backend and integration tests
+│   ├── .env.example             Local backend configuration template
 │   └── package.json
-└── frontend/
-    ├── src/                 # Citizen, admin, collector and organisation interfaces
-    ├── .env.example
-    ├── vite.config.js
-    └── package.json
+├── frontend/
+│   ├── src/                     Citizen, administrator, collector, and organisation UI
+│   ├── .env.example             Frontend build configuration template
+│   ├── vercel.json              Website API and /ar rewrites
+│   └── package.json
+├── companion/
+│   ├── src/                     AR Companion application and tests
+│   ├── public/                  Companion public assets
+│   ├── vercel.json              Companion mounted-path rewrites
+│   └── package.json
+├── render.yaml                  Render backend service template
+└── DEPLOYMENT.md                Deployment plan, environment, and readiness
 ```
 
-The AR Companion source is maintained separately from this repository. Its package scripts and local port are documented below; obtain its checkout separately before starting it.
+## Run locally
 
-## Local setup
+Use Node.js 20 or newer. Install dependencies from each project's lockfile and run each service in its own terminal from the repository root.
 
-Use three terminals from the repository root. These commands use the package scripts currently defined in each project. Keep any existing `.env` file and database; only copy the examples when a local `.env` does not already exist.
-
-### 1. Backend — port 5000
+### 1. Backend
 
 ```sh
 cd backend
 test -f .env || cp .env.example .env
-npm install
+npm ci
 npm run dev
 ```
 
-The default backend database is `backend/data/ecotrack.db`; uploads default to `backend/uploads`. The API health endpoint is `http://localhost:5000/api/health`.
+The local backend uses SQLite by default. Its development port is `5000`; uploads default to `backend/uploads`.
 
-### 2. Frontend — port 5173
+### 2. Main website
 
 ```sh
 cd frontend
 test -f .env || cp .env.example .env
-npm install
+npm ci
 npm run dev
 ```
 
-Open `http://localhost:5173`. By default the frontend uses relative `/api` and `/uploads` paths, which Vite proxies to port `5000`.
+Open [http://localhost:5173](http://localhost:5173). Vite proxies `/api` and `/uploads` to the backend on port `5000`.
 
-### 3. AR Companion — port 5174
-
-The companion must be checked out separately. Replace the directory below with the path to that checkout; the local workspace used for the latest QA had it at `/home/arch/tulidar/companion`.
+### 3. AR Companion
 
 ```sh
-cd /path/to/companion-project
-npm install
+cd companion
+npm ci
 npm run dev
 ```
 
-Open `http://localhost:5174/`. Its Vite server proxies `/api` to `http://localhost:5000`. Camera access on a phone requires HTTPS; plain HTTP on `localhost` is only suitable for local development on the same device.
+Open [http://localhost:5174](http://localhost:5174). The companion proxies `/api` to the local backend. Its development base path is `/`; `/ar/` is used for the mounted production build.
 
-### Optional local seed data
+To check API health locally:
 
-The backend has seed scripts for staff, facilities, organisations, workforce, and demo facilities. Seed commands can modify the selected database; use only a disposable local database. `npm run seed:staff` upserts administrator and collector accounts and requires locally configured credentials for safe use. `npm run seed:admin` creates a development admin only when `ADMIN_SEED_EMAIL` and `ADMIN_SEED_PASSWORD` (at least 12 characters) are provided, and refuses to overwrite an existing email. No seed command is required for the services to start.
+```sh
+curl --fail http://localhost:5000/api/health
+```
 
-## Environment variables
+For camera access on a mobile device, use a secure context such as HTTPS. Localhost is suitable for same-device development.
 
-Copying each `.env.example` provides development defaults. Do not commit `.env` files or put private credentials in frontend variables.
+## Environment configuration
 
-| Project | Variable | Purpose / local default |
+Local templates are in `backend/.env.example` and `frontend/.env.example`. Copy them to untracked `.env` files and set values for your environment. Never put backend credentials in a `VITE_*` variable.
+
+| Variable | Used by | Guidance |
 | --- | --- | --- |
-| Backend | `NODE_ENV` | `development`; production startup is currently blocked (see below). |
-| Backend | `PORT` | API port; default `5000`. |
-| Backend | `APP_NAME` | Display name; `.env.example` sets `Thulir`. |
-| Backend | `CORS_ORIGINS` | Explicit allowed browser origins; example includes local frontend origins. |
-| Backend | `FRONTEND_ORIGIN` | Optional frontend origin used by server configuration; unset in the example. |
-| Backend | `DB_PATH` | SQLite file; example uses `./data/ecotrack.db`. |
-| Backend | `DATABASE_URL` | Reserved for a future PostgreSQL runtime adapter; currently unused by the database runtime. |
-| Backend | `UPLOADS_DIR` | Local upload directory; example uses `./uploads`. |
-| Backend | `SESSION_COOKIE_NAME`, `SESSION_TTL_HOURS` | Session cookie name and session lifetime. |
-| Backend | `BLOB_STORE_ID`, `BLOB_READ_WRITE_TOKEN` | Optional private Blob integration values; no production Blob store is configured here. |
-| Backend | `VERCEL_OIDC_TOKEN` | Injected by Vercel when the optional Blob integration is configured; do not set or publish a token in the README. |
-| Backend | `IMAGE_AUTHENTICITY_PROVIDER_MODULE`, `IMAGE_AUTHENTICITY_TIMEOUT_MS` | Optional backend-only image review adapter module and timeout. No provider is configured by default. |
-| Backend | `STAFF_ADMIN_*`, `STAFF_COLLECTOR_*` | Optional local staff seed overrides. Set your own values before running `seed:staff`. |
-| Backend | `ADMIN_SEED_EMAIL`, `ADMIN_SEED_PASSWORD`, `ADMIN_SEED_NAME` | Optional development administrator seed values; the password must be at least 12 characters. |
-| Backend | `THULIR_DEMO_PASSWORD` | Optional password used by demonstration seed scripts. Set only for disposable local data. |
-| Backend | `WORKLOAD_MODERATE_THRESHOLD`, `WORKLOAD_NEAR_CAPACITY_THRESHOLD` | Optional workforce load thresholds; defaults are `0.4` and `0.8`. |
-| Frontend | `VITE_API_BASE_URL` | Empty for the local Vite proxy, or an API origin for a separately configured build. |
-| Frontend | `VITE_APP_NAME` | Frontend display name; defaults to `Thulir`. |
-| Frontend | `VITE_AR_COMPANION_URL` | Optional same-origin path serving the companion build. Empty in the example; development falls back to port `5174`. |
-| Companion | — | No `.env` variables are defined; its Vite config uses port `5174` and proxies `/api` to port `5000`. |
+| `NODE_ENV` | Backend | Use `development` locally and `production` on Render. |
+| `PORT` | Backend | Local default is `5000`; Render supplies the service port. |
+| `DB_PATH` | Backend local development | SQLite path; example is `./data/ecotrack.db`. |
+| `UPLOADS_DIR` | Backend local development | Local upload directory; example is `./uploads`. |
+| `DATABASE_URL` | Backend production | Required PostgreSQL connection string. Set only in the Render backend environment. |
+| `CORS_ORIGINS` | Backend | Comma-separated exact browser origins; no wildcard. |
+| `SESSION_COOKIE_NAME` | Backend | Optional; defaults to `ecotrack_session`. |
+| `SESSION_TTL_HOURS` | Backend | Optional; defaults to `24`. |
+| `BLOB_READ_WRITE_TOKEN` | Backend | Private Blob token for backend media operations. Keep it as a backend secret. |
+| `VITE_API_BASE_URL` | Main website | Leave empty when the Vercel same-origin `/api` rewrite is used. |
+| `VITE_APP_NAME` | Main website | Optional display name; local example is `Thulir`. |
+| `VITE_AR_COMPANION_URL` | Main website | Set to `/ar/` when the companion is mounted on the website origin. |
+| `VITE_BASE_PATH` | AR Companion build | Set to `/ar/` for the mounted Vercel project. |
 
-**Workspace configuration note:** the `backend/.env.example` sets `APP_NAME=Thulir`, but the existing local, untracked `backend/.env` in the workspace used during QA sets `APP_NAME=EcoTrack`. The API health response therefore showed `EcoTrack` on the pre-existing port-5000 process. Set the local value to `Thulir` if that is the intended development display name; this README update does not change local configuration.
+Production environment values are configured in provider dashboards. Use placeholders when preparing local notes or templates; never commit database URLs, Blob tokens, or other credentials. Render's `PORT` is provider-managed.
+
+Render backend values follow this shape; replace every placeholder in the Render dashboard:
+
+```dotenv
+NODE_ENV=production
+DATABASE_URL=postgresql://<DB_USER>:<DB_PASSWORD>@<DB_HOST>:<DB_PORT>/<DB_NAME>?sslmode=require
+CORS_ORIGINS=https://<FRONTEND_HOST>
+BLOB_READ_WRITE_TOKEN=<PRIVATE_BLOB_TOKEN>
+```
+
+For Vercel, set `VITE_AR_COMPANION_URL=/ar/` on the website and `VITE_BASE_PATH=/ar/` on the companion project. Leave `VITE_API_BASE_URL` empty when the same-origin `/api` rewrite is configured. Do not set `DATABASE_URL` or `BLOB_READ_WRITE_TOKEN` as frontend build variables.
+
+## Deploy setup
+
+The repository is organized for three provider projects:
+
+1. **Render backend:** project root `backend`, build command `npm ci`, start command `npm start`, health path `/api/health`. Configure `NODE_ENV=production`, `DATABASE_URL`, `CORS_ORIGINS`, and the private `BLOB_READ_WRITE_TOKEN` in Render's environment.
+2. **Vercel website:** project root `frontend`, build command `npm run build`, output directory `dist`. Keep `VITE_API_BASE_URL` empty for same-origin API routing and set `VITE_AR_COMPANION_URL=/ar/` when the companion route is configured.
+3. **Vercel AR Companion:** project root `companion`, build command `npm run build`, output directory `dist`; set `VITE_BASE_PATH=/ar/`.
+
+`frontend/vercel.json` contains the website's `/api` and `/ar` rewrite destinations. Confirm each destination against the actual provider hosts before building or launching. `render.yaml` is a service template and does not create a PostgreSQL database. No credentials belong in tracked configuration.
+
+Production startup requires PostgreSQL and does not fall back to SQLite. Database migrations are versioned under `backend/src/db/postgresMigrations/`. The documented first-administrator workflow is not implemented for a fresh production database and is **blocked pending maintainer approval**. Do not use development seed accounts or default credentials in production. Real private Blob access, provider TLS, and hosted end-to-end behavior have not been verified. See [DEPLOYMENT.md](DEPLOYMENT.md) for the M4 sequence and detailed checks.
+
+After a backend is configured, check its health at:
+
+```text
+https://<RENDER_SERVICE_HOST>/api/health
+```
+
+The Vercel website's same-origin health route is `/api/health`.
 
 ## Tests and builds
 
 Run commands from each project directory:
 
 ```sh
+# backend/
+npm test
+
 # frontend/
 node --test src/**/*.test.js
 npm run build
 
-# backend/
-node --test tests/*.test.js
-# The backend package does not define a build script.
-
-# separate companion checkout
+# companion/
 npm test
 npm run build
 ```
 
-The most recent QA run before this documentation update reported **14 frontend tests, 51 backend tests, and 4 companion tests passed**. Frontend and companion production builds also passed. The frontend build emitted Vite chunk-size warnings for the MapLibre and analytics bundles. `git diff --check` passed during that QA run; it is rerun after this README edit.
-
-Automated tests do not replace end-to-end browser testing. In the latest QA run, browser access was unavailable. Browser rendering, camera permission flows, physical camera classification, GPS permission/timeouts, real map tile loading, and responsive layouts therefore remain **unverified**.
-
-## Deployment readiness and limitations
-
-**Thulir is not ready for production deployment.** The current backend explicitly prevents startup with `NODE_ENV=production` because it still uses synchronous SQLite queries and has no PostgreSQL runtime adapter. Although `pg` is listed as a dependency and `DATABASE_URL` is present in the example, a PostgreSQL runtime adapter is not implemented.
-
-Other deployment gaps:
-
-- No production database, persistent upload storage, or private Blob store has been configured or verified.
-- The AR Companion has no verified production hosting. A deployment must serve it from a configured same-origin path using `VITE_AR_COMPANION_URL`; cross-origin session/identity integration is not implemented.
-- The companion downloads sizeable vision models and OCR code from public CDNs. Camera results are advisory, OCR supports English bin labels only, and real-world model quality has not been validated.
-- Map tiles depend on public OpenFreeMap and OpenStreetMap services; no service-level availability guarantee is configured by this project.
-- There is no external municipal or NGO dispatch integration. Demonstration organisations and district map examples are simulated and must not be treated as verified real-world services.
-- End-to-end visual, device camera, GPS, keyboard, and responsive browser QA remains outstanding.
-
-No deployed URL is claimed here.
-
-## Roadmap
-
-- Implement and test a PostgreSQL runtime adapter and production-safe persistent data/upload storage.
-- Configure and verify same-origin companion hosting and authenticated return navigation.
-- Run end-to-end browser tests across roles, workflows, mobile/tablet/desktop sizes, and English/Tamil/Hindi.
-- Validate camera classification and OCR with representative local waste and bin-label samples, while keeping server review authoritative.
-- Add approved screenshots and final team details once supplied.
-
-## Screenshots
-
-Screenshots were not available in the inspected project files. Replace these placeholders with reviewed captures before presenting the README externally.
-
-- `[Screenshot placeholder: citizen dashboard and report form]`
-- `[Screenshot placeholder: admin map and operational analytics]`
-- `[Screenshot placeholder: Growth & Rewards and AR Companion]`
-
-## Team
-
-Team names and contributions were not provided in the project materials inspected for this README. Add confirmed details here; no names or roles have been inferred.
-
-| Name | Confirmed role or contribution |
-| --- | --- |
-| `[Add team member]` | `[Add confirmed contribution]` |
+The backend PostgreSQL integration tests require a disposable local PostgreSQL database. Set `THULIR_PG_TEST_URL` to that test database when running `npm test`; do not use a production database URL. Frontend and companion builds generate `dist/` directories, which are excluded from version control.
