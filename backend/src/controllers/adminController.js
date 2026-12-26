@@ -1,4 +1,5 @@
 import { getDatabase } from '../db/index.js';
+import { execute, selectAll, selectOne } from '../db/query.js';
 import { AppError } from '../middleware/errorHandler.js';
 import {
   computeCategoryDistribution,
@@ -23,6 +24,7 @@ import {
 import { ISSUE_CATEGORY_CONFIG } from '../utils/issueCategories.js';
 import { generateAssignmentCode, generateQrDataUrl } from '../utils/qrCode.js';
 import { getWorkerProfile, assertWorkerEligible } from '../utils/workforce.js';
+import { withTransaction } from '../db/query.js';
 import { findPotentialDuplicates, DUPLICATE_CONFIG } from '../utils/issueIntelligence.js';
 import { aggregateOperationalAnalytics } from '../utils/operationalAnalytics.js';
 import { TNPCB_ZONES } from '../utils/tnRegions.js';
@@ -35,11 +37,11 @@ const parseReportId = (raw) => {
   return reportId;
 };
 
-const calculateReportPriority=(db,report,{severityLevel,nearSensitiveLocation})=>{
-  const rows=db.prepare('SELECT id,category,status,latitude,longitude,created_at FROM waste_reports').all();
+const calculateReportPriority=async(db,report,{severityLevel,nearSensitiveLocation})=>{
+  const rows=await selectAll(db,'SELECT id,category,status,latitude,longitude,created_at FROM waste_reports');
   const nearbyUnresolvedCount=countNearbyUnresolved(report,rows,PRIORITY_CONFIG.nearbyRadiusKm);
   const repeatedReportCount=rows.filter(r=>r.id!==report.id&&r.category===report.category&&r.status!=='rejected'&&Math.abs(new Date(r.created_at)-new Date(report.created_at))<=30*86400000&&haversineKm(Number(report.latitude),Number(report.longitude),Number(r.latitude),Number(r.longitude))<=PRIORITY_CONFIG.repeatedLocationRadiusKm).length;
-  const facilities=db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+  const facilities=await selectAll(db,"SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'");
   const nearPublicLocation=facilities.some(f=>{let accepted=[];try{accepted=JSON.parse(f.accepted_materials||'[]')}catch{}return accepted.includes(report.category)&&haversineKm(Number(report.latitude),Number(report.longitude),Number(f.latitude),Number(f.longitude))<=PRIORITY_CONFIG.publicLocationRadiusKm;});
   return calculatePriority({category:report.category,issueCategoryPriority:ISSUE_CATEGORY_CONFIG[report.issue_category]?.priority||null,estimatedWeightKg:report.estimated_weight_kg,createdAt:report.created_at,severityLevel,reportedSeverityLevel:report.reported_severity||'unassessed',nearSensitiveLocation,nearbyUnresolvedCount,repeatedReportCount,nearPublicLocation});
 };
@@ -139,22 +141,19 @@ const mapAdminReport = (row, allRows = null, facilities = []) => {
   };
 };
 
-const fetchCollectorSummaries = (db) => {
-  return db.prepare("SELECT id FROM users WHERE role='collector' ORDER BY full_name").all()
-    .map(({id})=>getWorkerProfile(db,id)).filter(Boolean);
+const fetchCollectorSummaries = async (db) => {
+  const rows = await selectAll(db,"SELECT id FROM users WHERE role='collector' ORDER BY full_name");
+  return (await Promise.all(rows.map(({id})=>getWorkerProfile(db,id)))).filter(Boolean);
 };
 
-const recordStatusHistory = (db, { reportId, fromStatus, toStatus, action, note, performedBy }) => {
-  db.prepare(
+const recordStatusHistory = (db, { reportId, fromStatus, toStatus, action, note, performedBy }) => execute(db,
     `INSERT INTO report_status_history (
       report_id, from_status, to_status, action, note, performed_by
     ) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(reportId, fromStatus, toStatus, action, note || null, performedBy);
-};
+  , [reportId, fromStatus, toStatus, action, note || null, performedBy]);
 
-const fetchReportHistory = (db, reportId) =>
-  db
-    .prepare(
+const fetchReportHistory = async (db, reportId) =>
+  (await selectAll(db,
       `SELECT
          h.id,
          h.from_status,
@@ -169,8 +168,7 @@ const fetchReportHistory = (db, reportId) =>
        LEFT JOIN users u ON u.id = h.performed_by
        WHERE h.report_id = ?
        ORDER BY h.created_at DESC, h.id DESC`
-    )
-    .all(reportId)
+    , [reportId]))
     .map((row) => ({
       id: row.id,
       fromStatus: row.from_status,
@@ -183,9 +181,8 @@ const fetchReportHistory = (db, reportId) =>
       createdAt: row.created_at,
     }));
 
-const fetchAssignmentHistory = (db, reportId) =>
-  db
-    .prepare(
+const fetchAssignmentHistory = async (db, reportId) =>
+  (await selectAll(db,
       `SELECT
          a.id,
          a.collector_id,
@@ -222,8 +219,7 @@ const fetchAssignmentHistory = (db, reportId) =>
        LEFT JOIN organizations organization ON organization.id = a.organization_id
        WHERE a.report_id = ?
        ORDER BY a.created_at DESC, a.id DESC`
-    )
-    .all(reportId)
+    , [reportId]))
     .map((row) => ({
       id: row.id,
       collectorId: row.collector_id,
@@ -256,17 +252,15 @@ const fetchAssignmentHistory = (db, reportId) =>
     }));
 
 const fetchFullAdminReport = async (db, reportId) => {
-  const row = db.prepare(`${ADMIN_REPORT_SELECT} WHERE r.id = ?`).get(reportId);
+  const row = await selectOne(db,`${ADMIN_REPORT_SELECT} WHERE r.id = ?`,[reportId]);
   if (!row) {
     throw new AppError('Report not found.', 404, 'NOT_FOUND');
   }
-  const allRowsForProximity = db
-    .prepare(`SELECT id, category, status, latitude, longitude, created_at FROM waste_reports`)
-    .all();
-  const facilities = db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+  const allRowsForProximity = await selectAll(db,`SELECT id, category, status, latitude, longitude, created_at FROM waste_reports`);
+  const facilities = await selectAll(db,"SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'");
   const hotspots = computeHotspotClusters(allRowsForProximity, new Map(), { radiusKm: PRIORITY_CONFIG.nearbyRadiusKm, minReports: 2 });
   const hotspotMembership = hotspots.find((cluster) => cluster.reportIds.includes(reportId)) || null;
-  const assignmentHistory = fetchAssignmentHistory(db, reportId);
+  const assignmentHistory = await fetchAssignmentHistory(db, reportId);
   const activeAssignment = assignmentHistory.find((a) => a.isActive) || null;
   const assignmentQr = activeAssignment?.verificationCode
     ? {
@@ -280,16 +274,16 @@ const fetchFullAdminReport = async (db, reportId) => {
     ...mapAdminReport(row, allRowsForProximity, facilities),
     assignmentQr,
     hotspotMembership,
-    statusHistory: fetchReportHistory(db, reportId),
+    statusHistory: await fetchReportHistory(db, reportId),
     assignmentHistory,
   };
 };
 
-export const getAdminDashboard = (_req, res, next) => {
+export const getAdminDashboard = async (_req, res, next) => {
   try {
     const db = getDatabase();
-    const allRows = db.prepare(`${ADMIN_REPORT_SELECT} ORDER BY r.created_at DESC, r.id DESC`).all();
-    const facilities = db.prepare("SELECT * FROM facilities WHERE is_demo=0 AND status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+    const allRows = await selectAll(db,`${ADMIN_REPORT_SELECT} ORDER BY r.created_at DESC, r.id DESC`);
+    const facilities = await selectAll(db,"SELECT * FROM facilities WHERE is_demo=0 AND status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'");
     const reports = allRows.filter((row)=>Number(row.is_demo)===0).map((row)=>mapAdminReport(row,allRows,facilities));
 
     const summary = {
@@ -329,17 +323,17 @@ export const getAdminDashboard = (_req, res, next) => {
       .sort((a, b) => b.priority.score - a.priority.score || a.id - b.id)
       .slice(0, 5);
 
-    const collectors = fetchCollectorSummaries(db);
-    const facilityOperations = db.prepare(`SELECT
+    const collectors = await fetchCollectorSummaries(db);
+    const facilityOperations = await selectOne(db,`SELECT
       SUM(CASE WHEN is_active=1 AND status='operational' THEN 1 ELSE 0 END) available,
       SUM(CASE WHEN status='closed' THEN 1 ELSE 0 END) temporarilyClosed,
       SUM(CASE WHEN is_active=1 AND capacity_kg IS NULL THEN 1 ELSE 0 END) unknownCapacity,
       SUM(CASE WHEN is_active=1 AND capacity_available_kg IS NULL THEN 1 ELSE 0 END) unknownAvailability,
       SUM(CASE WHEN is_active=1 AND capacity_available_kg<=0 THEN 1 ELSE 0 END) limitedCapacity
-      FROM facilities WHERE is_demo=0`).get();
-    const pendingReceiptConfirmations = db.prepare(`SELECT COUNT(*) n FROM waste_reports r JOIN report_assignments a ON a.report_id=r.id AND a.is_active=1 WHERE r.is_demo=0 AND r.status='collected' AND NOT EXISTS(SELECT 1 FROM facility_receipts fr WHERE fr.assignment_id=a.id)`).get().n;
-    const receiptQuantities = db.prepare(`SELECT SUM(fr.actual_weight_kg) receivedKg FROM facility_receipts fr JOIN facilities f ON f.id=fr.facility_id JOIN waste_reports r ON r.id=fr.report_id WHERE fr.status='received' AND f.is_demo=0 AND r.is_demo=0`).get();
-    const processingQuantities = db.prepare(`SELECT SUM(pe.actual_weight_kg) processedKg FROM facility_processing_events pe JOIN facility_receipts fr ON fr.id=pe.receipt_id JOIN facilities f ON f.id=fr.facility_id JOIN waste_reports r ON r.id=fr.report_id WHERE fr.status='received' AND f.is_demo=0 AND r.is_demo=0`).get();
+      FROM facilities WHERE is_demo=0`);
+    const pendingReceiptConfirmations = (await selectOne(db,`SELECT COUNT(*) n FROM waste_reports r JOIN report_assignments a ON a.report_id=r.id AND a.is_active=1 WHERE r.is_demo=0 AND r.status='collected' AND NOT EXISTS(SELECT 1 FROM facility_receipts fr WHERE fr.assignment_id=a.id)`)).n;
+    const receiptQuantities = await selectOne(db,`SELECT SUM(fr.actual_weight_kg) receivedKg FROM facility_receipts fr JOIN facilities f ON f.id=fr.facility_id JOIN waste_reports r ON r.id=fr.report_id WHERE fr.status='received' AND f.is_demo=0 AND r.is_demo=0`);
+    const processingQuantities = await selectOne(db,`SELECT SUM(pe.actual_weight_kg) processedKg FROM facility_processing_events pe JOIN facility_receipts fr ON fr.id=pe.receipt_id JOIN facilities f ON f.id=fr.facility_id JOIN waste_reports r ON r.id=fr.report_id WHERE fr.status='received' AND f.is_demo=0 AND r.is_demo=0`);
 
     res.status(200).json({
       summary,
@@ -357,7 +351,7 @@ export const getAdminDashboard = (_req, res, next) => {
   }
 };
 
-export const listAdminReports = (req, res, next) => {
+export const listAdminReports = async (req, res, next) => {
   try {
     const db = getDatabase();
     const {
@@ -369,8 +363,8 @@ export const listAdminReports = (req, res, next) => {
       sort = 'newest',
     } = req.query;
 
-    const allRows = db.prepare(`${ADMIN_REPORT_SELECT} ORDER BY r.created_at DESC, r.id DESC`).all();
-    const facilities=db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+    const allRows = await selectAll(db,`${ADMIN_REPORT_SELECT} ORDER BY r.created_at DESC, r.id DESC`);
+    const facilities=await selectAll(db,"SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'");
     let reports = allRows.map((row) => mapAdminReport(row, allRows, facilities));
 
     const queryText = String(search).trim().toLowerCase();
@@ -440,7 +434,7 @@ export const getAdminReportById = async (req, res, next) => {
   }
 };
 
-export const getAdminAnalytics = (req, res, next) => {
+export const getAdminAnalytics = async (req, res, next) => {
   try {
     const db = getDatabase();
     const trend = req.query.trend === 'weekly' ? 'weekly' : 'daily';
@@ -450,13 +444,17 @@ export const getAdminAnalytics = (req, res, next) => {
     const hotspotMinReports=Math.min(100,Math.max(2,Number(req.query.minReports)||2));
     const validDate = (value) => { if (!value) return true; if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false; const date = new Date(`${value}T00:00:00Z`); return !Number.isNaN(date.valueOf()) && date.toISOString().slice(0,10) === value; };
     if (![fromDate,toDate].every(validDate) || (fromDate && toDate && fromDate > toDate)) throw new AppError('Date filters must be valid YYYY-MM-DD dates and start before end.',400,'VALIDATION_ERROR');
-    const reports=db.prepare(`SELECT r.*, r.is_demo AS report_is_demo FROM waste_reports r`).all();
-    const assignments=db.prepare(`SELECT a.*, wp.is_demo AS collector_is_demo, wt.is_demo AS team_is_demo, o.is_demo AS organization_is_demo FROM report_assignments a LEFT JOIN worker_profiles wp ON wp.user_id=a.collector_id LEFT JOIN workforce_teams wt ON wt.id=a.team_id LEFT JOIN organizations o ON o.id=a.organization_id`).all();
-    const receipts=db.prepare(`SELECT fr.*, f.is_demo AS facility_is_demo FROM facility_receipts fr JOIN facilities f ON f.id=fr.facility_id`).all();
-    const processingEvents=db.prepare('SELECT * FROM facility_processing_events').all();
-    const statusHistory=db.prepare('SELECT report_id,action,created_at FROM report_status_history').all();
-    const relationships=db.prepare('SELECT report_id,related_report_id,relationship_type,status FROM report_relationships').all();
-    const workforce={ employees:db.prepare('SELECT user_id AS id,is_active,is_demo FROM worker_profiles').all(), teams:db.prepare('SELECT id,name,primary_zone,task_capacity,is_active,is_demo FROM workforce_teams').all() };
+    const [reports,assignments,receipts,processingEvents,statusHistory,relationships,employees,teams]=await Promise.all([
+      selectAll(db,`SELECT r.*, r.is_demo AS report_is_demo FROM waste_reports r`),
+      selectAll(db,`SELECT a.*, wp.is_demo AS collector_is_demo, wt.is_demo AS team_is_demo, o.is_demo AS organization_is_demo FROM report_assignments a LEFT JOIN worker_profiles wp ON wp.user_id=a.collector_id LEFT JOIN workforce_teams wt ON wt.id=a.team_id LEFT JOIN organizations o ON o.id=a.organization_id`),
+      selectAll(db,`SELECT fr.*, f.is_demo AS facility_is_demo FROM facility_receipts fr JOIN facilities f ON f.id=fr.facility_id`),
+      selectAll(db,'SELECT * FROM facility_processing_events'),
+      selectAll(db,'SELECT report_id,action,created_at FROM report_status_history'),
+      selectAll(db,'SELECT report_id,related_report_id,relationship_type,status FROM report_relationships'),
+      selectAll(db,'SELECT user_id AS id,is_active,is_demo FROM worker_profiles'),
+      selectAll(db,'SELECT id,name,primary_zone,task_capacity,is_active,is_demo FROM workforce_teams'),
+    ]);
+    const workforce={ employees, teams };
     const filters={zone:zone||'',category:category||'',fromDate,toDate,includeDemo};
     const scopedZone=zone && Object.keys(TNPCB_ZONES).find((item)=>item.toLocaleLowerCase('en')===zone.toLocaleLowerCase('en'));
     if(zone && !scopedZone && !Object.values(TNPCB_ZONES).flat().some((item)=>item.toLocaleLowerCase('en')===zone.toLocaleLowerCase('en'))) throw new AppError('Unknown zone filter.',400,'VALIDATION_ERROR');
@@ -465,16 +463,16 @@ export const getAdminAnalytics = (req, res, next) => {
     const operational=aggregateOperationalAnalytics({reports,assignments,receipts,processingEvents,statusHistory,workforce,relationships,filters,trend});
     const rawReports=reports.filter((report)=>operational.reportIds.includes(Number(report.id)));
     const allReports=reports;
-    const facilities=db.prepare("SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'").all();
+    const facilities=await selectAll(db,"SELECT * FROM facilities WHERE status='operational' AND is_active=1 AND approval_status='approved' AND public_dropoff=1 AND verification_status='verified'");
     const enrichedById=new Map();
     const enrichedReports=rawReports.map((row)=>{const priority=enrichReportWithLivePriority(row,allReports,new Date(),facilities); const item={id:row.id,status:row.status,category:row.category,priority};enrichedById.set(row.id,item);return item;});
-    const collectors=db.prepare(`SELECT u.id,u.full_name,u.email FROM users u LEFT JOIN worker_profiles wp ON wp.user_id=u.id WHERE u.role='collector' AND u.status='active' AND (?=1 OR wp.is_demo IS NULL OR wp.is_demo=0) ORDER BY u.full_name ASC`).all(includeDemo?1:0);
+    const collectors=await selectAll(db,`SELECT u.id,u.full_name,u.email FROM users u LEFT JOIN worker_profiles wp ON wp.user_id=u.id WHERE u.role='collector' AND u.status='active' AND (?=1 OR wp.is_demo IS NULL OR wp.is_demo=0) ORDER BY u.full_name ASC`,[includeDemo?1:0]);
     const summary={...operational.summary};
     summary.criticalPriorityReports=enrichedReports.filter((r)=>r.priority.level==='critical'&&!['resolved','rejected','cancelled'].includes(r.status)).length;
     summary.highPriorityReports=enrichedReports.filter((r)=>r.priority.level==='high'&&!['resolved','rejected','cancelled'].includes(r.status)).length;
     operational.priorityDistribution=computePriorityDistribution(enrichedReports);
     const hotspots=computeHotspotClusters(rawReports,enrichedById,{radiusKm:hotspotRadiusKm,minReports:hotspotMinReports});
-    const dismissedPairs=new Set(db.prepare("SELECT report_id,related_report_id FROM report_relationships WHERE status='dismissed'").all().map((r)=>[r.report_id,r.related_report_id].sort((a,b)=>a-b).join(':')));
+    const dismissedPairs=new Set((await selectAll(db,"SELECT report_id,related_report_id FROM report_relationships WHERE status='dismissed'")).map((r)=>[r.report_id,r.related_report_id].sort((a,b)=>a-b).join(':')));
     const duplicatePairs=new Set();for(const report of rawReports){for(const suggestion of findPotentialDuplicates(report,rawReports)){const pair=[report.id,suggestion.reportId].sort((a,b)=>a-b).join(':');if(!dismissedPairs.has(pair))duplicatePairs.add(pair);}}
     const districtCounts=new Map();for(const row of rawReports){const key=row.district||'Unknown';districtCounts.set(key,(districtCounts.get(key)||0)+1);}
     const statusCounts=new Map();for(const row of rawReports)statusCounts.set(row.status,(statusCounts.get(row.status)||0)+1);
@@ -512,11 +510,11 @@ export const getAdminAnalytics = (req, res, next) => {
   }
 };
 
-export const listCollectors = (_req, res, next) => {
+export const listCollectors = async (_req, res, next) => {
   try {
     const db = getDatabase();
     res.status(200).json({
-      collectors: fetchCollectorSummaries(db),
+      collectors: await fetchCollectorSummaries(db),
     });
   } catch (error) {
     next(error);
@@ -528,8 +526,8 @@ export const startReportReview = async (req, res, next) => {
     const reportId = parseReportId(req.params.id);
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const existing = db.prepare('SELECT * FROM waste_reports WHERE id = ?').get(reportId);
+    await withTransaction(db, async () => {
+      const existing = await selectOne(db,'SELECT * FROM waste_reports WHERE id = ?',[reportId]);
       if (!existing) {
         throw new AppError('Report not found.', 404, 'NOT_FOUND');
       }
@@ -543,13 +541,13 @@ export const startReportReview = async (req, res, next) => {
       }
 
       const nowIso = new Date().toISOString();
-      db.prepare(
+      await execute(db,
         `UPDATE waste_reports
          SET status = 'under_review', updated_at = ?
          WHERE id = ?`
-      ).run(nowIso, reportId);
+      , [nowIso, reportId]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: existing.status,
         toStatus: 'under_review',
@@ -560,8 +558,6 @@ export const startReportReview = async (req, res, next) => {
         performedBy: req.user.id,
       });
     });
-
-    run();
 
     res.status(200).json({
       message: 'Report is now under review.',
@@ -577,8 +573,8 @@ export const verifyReport = async (req, res, next) => {
     const reportId = parseReportId(req.params.id);
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const existing = db.prepare('SELECT * FROM waste_reports WHERE id = ?').get(reportId);
+    await withTransaction(db, async () => {
+      const existing = await selectOne(db,'SELECT * FROM waste_reports WHERE id = ?',[reportId]);
       if (!existing) {
         throw new AppError('Report not found.', 404, 'NOT_FOUND');
       }
@@ -605,10 +601,10 @@ export const verifyReport = async (req, res, next) => {
           ? Boolean(req.body.nearSensitiveLocation)
           : Boolean(existing.near_sensitive_location);
 
-      const calculated = calculateReportPriority(db,existing,{severityLevel,nearSensitiveLocation});
+      const calculated = await calculateReportPriority(db,existing,{severityLevel,nearSensitiveLocation});
 
       const nowIso = new Date().toISOString();
-      db.prepare(
+      await execute(db,
         `UPDATE waste_reports
          SET verification_status = 'verified',
              verified_by = ?,
@@ -620,7 +616,7 @@ export const verifyReport = async (req, res, next) => {
              priority_factors = ?,
              updated_at = ?
          WHERE id = ?`
-      ).run(
+      , [
         req.user.id,
         nowIso,
         severityLevel,
@@ -630,9 +626,9 @@ export const verifyReport = async (req, res, next) => {
         JSON.stringify(calculated.factors),
         nowIso,
         reportId
-      );
+      ]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: existing.status,
         toStatus: existing.status,
@@ -644,8 +640,6 @@ export const verifyReport = async (req, res, next) => {
         performedBy: req.user.id,
       });
     });
-
-    run();
 
     res.status(200).json({
       message: 'Report verified successfully. It is now eligible for collector assignment.',
@@ -671,8 +665,8 @@ export const rejectReport = async (req, res, next) => {
 
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const existing = db.prepare('SELECT * FROM waste_reports WHERE id = ?').get(reportId);
+    await withTransaction(db, async () => {
+      const existing = await selectOne(db,'SELECT * FROM waste_reports WHERE id = ?',[reportId]);
       if (!existing) {
         throw new AppError('Report not found.', 404, 'NOT_FOUND');
       }
@@ -686,7 +680,7 @@ export const rejectReport = async (req, res, next) => {
       }
 
       const nowIso = new Date().toISOString();
-      db.prepare(
+      await execute(db,
         `UPDATE waste_reports
          SET status = 'rejected',
              verification_status = 'rejected',
@@ -695,9 +689,9 @@ export const rejectReport = async (req, res, next) => {
              rejected_at = ?,
              updated_at = ?
          WHERE id = ?`
-      ).run(reason, req.user.id, nowIso, nowIso, reportId);
+      , [reason, req.user.id, nowIso, nowIso, reportId]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: existing.status,
         toStatus: 'rejected',
@@ -706,8 +700,6 @@ export const rejectReport = async (req, res, next) => {
         performedBy: req.user.id,
       });
     });
-
-    run();
 
     res.status(200).json({
       message: 'Report rejected.',
@@ -723,8 +715,8 @@ export const updateReportPriority = async (req, res, next) => {
     const reportId = parseReportId(req.params.id);
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const existing = db.prepare('SELECT * FROM waste_reports WHERE id = ?').get(reportId);
+    await withTransaction(db, async () => {
+      const existing = await selectOne(db,'SELECT * FROM waste_reports WHERE id = ?',[reportId]);
       if (!existing) {
         throw new AppError('Report not found.', 404, 'NOT_FOUND');
       }
@@ -739,13 +731,13 @@ export const updateReportPriority = async (req, res, next) => {
           ? Boolean(req.body.nearSensitiveLocation)
           : Boolean(existing.near_sensitive_location);
 
-      const calculated = calculateReportPriority(db,existing,{severityLevel,nearSensitiveLocation});
+      const calculated = await calculateReportPriority(db,existing,{severityLevel,nearSensitiveLocation});
 
       const clearOverride = Boolean(req.body?.clearOverride);
       const nowIso = new Date().toISOString();
 
       if (clearOverride) {
-        db.prepare(
+        await execute(db,
           `UPDATE waste_reports
            SET severity_level = ?,
                near_sensitive_location = ?,
@@ -759,7 +751,7 @@ export const updateReportPriority = async (req, res, next) => {
                priority_override_at = NULL,
                updated_at = ?
            WHERE id = ?`
-        ).run(
+        , [
           severityLevel,
           nearSensitiveLocation ? 1 : 0,
           calculated.score,
@@ -767,9 +759,9 @@ export const updateReportPriority = async (req, res, next) => {
           JSON.stringify(calculated.factors),
           nowIso,
           reportId
-        );
+        ]);
       } else {
-        db.prepare(
+        await execute(db,
           `UPDATE waste_reports
            SET severity_level = ?,
                near_sensitive_location = ?,
@@ -778,7 +770,7 @@ export const updateReportPriority = async (req, res, next) => {
                priority_factors = ?,
                updated_at = ?
            WHERE id = ?`
-        ).run(
+        , [
           severityLevel,
           nearSensitiveLocation ? 1 : 0,
           calculated.score,
@@ -786,10 +778,10 @@ export const updateReportPriority = async (req, res, next) => {
           JSON.stringify(calculated.factors),
           nowIso,
           reportId
-        );
+        ]);
       }
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: existing.status,
         toStatus: existing.status,
@@ -798,8 +790,6 @@ export const updateReportPriority = async (req, res, next) => {
         performedBy: req.user.id,
       });
     });
-
-    run();
 
     res.status(200).json({
       message: 'Priority score recalculated.',
@@ -850,14 +840,14 @@ export const overrideReportPriority = async (req, res, next) => {
 
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const existing = db.prepare('SELECT * FROM waste_reports WHERE id = ?').get(reportId);
+    await withTransaction(db, async () => {
+      const existing = await selectOne(db,'SELECT * FROM waste_reports WHERE id = ?',[reportId]);
       if (!existing) {
         throw new AppError('Report not found.', 404, 'NOT_FOUND');
       }
 
       const nowIso = new Date().toISOString();
-      db.prepare(
+      await execute(db,
         `UPDATE waste_reports
          SET priority_override_score = ?,
              priority_override_level = ?,
@@ -866,9 +856,9 @@ export const overrideReportPriority = async (req, res, next) => {
              priority_override_at = ?,
              updated_at = ?
          WHERE id = ?`
-      ).run(overrideScore, overrideLevel, reason, req.user.id, nowIso, nowIso, reportId);
+      , [overrideScore, overrideLevel, reason, req.user.id, nowIso, nowIso, reportId]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: existing.status,
         toStatus: existing.status,
@@ -877,8 +867,6 @@ export const overrideReportPriority = async (req, res, next) => {
         performedBy: req.user.id,
       });
     });
-
-    run();
 
     res.status(200).json({
       message: 'Priority override saved.',
@@ -901,8 +889,8 @@ export const assignReportCollector = async (req, res, next) => {
 
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const existing = db.prepare('SELECT * FROM waste_reports WHERE id = ?').get(reportId);
+    const wasReassigned = await withTransaction(db, async () => {
+      const existing = await selectOne(db,'SELECT * FROM waste_reports WHERE id = ?',[reportId]);
       if (!existing) {
         throw new AppError('Report not found.', 404, 'NOT_FOUND');
       }
@@ -923,12 +911,10 @@ export const assignReportCollector = async (req, res, next) => {
         );
       }
 
-      const collector = db
-        .prepare(`SELECT id, full_name, email, role, status FROM users WHERE id = ?`)
-        .get(collectorId);
+      const collector = await selectOne(db,`SELECT id, full_name, email, role, status FROM users WHERE id = ?`,[collectorId]);
 
       if (!collector || collector.role !== 'collector' || collector.status !== 'active') throw new AppError('Selected user is not an active collector.', 400, 'INVALID_COLLECTOR');
-      const workerProfile = assertWorkerEligible(db,collectorId,existing);
+      const workerProfile = await assertWorkerEligible(db,collectorId,existing);
 
       const isReassignment =
         existing.assigned_collector_id !== null &&
@@ -950,22 +936,22 @@ export const assignReportCollector = async (req, res, next) => {
       const nowIso = new Date().toISOString();
 
       // End any active previous assignment
-      db.prepare(
+      await execute(db,
         `UPDATE report_assignments
          SET is_active = 0, ended_at = ?, invalidated_at = ?, invalidation_reason = ?
          WHERE report_id = ? AND is_active = 1`
-      ).run(nowIso, nowIso, 'Assignment was reassigned by an administrator.', reportId);
+      , [nowIso, nowIso, 'Assignment was reassigned by an administrator.', reportId]);
 
       // Insert new active assignment record with unique QR verification reference
       const verificationCode = generateAssignmentCode(reportId);
-      db.prepare(
+      await execute(db,
         `INSERT INTO report_assignments (
           report_id, collector_id, assigned_by, reason, verification_code, is_active, created_at,
           team_id, organization_id
         ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`
-      ).run(reportId, collectorId, req.user.id, reason || null, verificationCode, nowIso, workerProfile.teamId, workerProfile.organizationId);
+      , [reportId, collectorId, req.user.id, reason || null, verificationCode, nowIso, workerProfile.teamId, workerProfile.organizationId]);
 
-      db.prepare(
+      await execute(db,
         `UPDATE waste_reports
          SET assigned_collector_id = ?,
              assigned_by = ?,
@@ -975,9 +961,9 @@ export const assignReportCollector = async (req, res, next) => {
              status = 'assigned',
              updated_at = ?
          WHERE id = ?`
-      ).run(collectorId, req.user.id, nowIso, nowIso, reportId);
+      , [collectorId, req.user.id, nowIso, nowIso, reportId]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: existing.status,
         toStatus: 'assigned',
@@ -990,8 +976,6 @@ export const assignReportCollector = async (req, res, next) => {
 
       return isReassignment;
     });
-
-    const wasReassigned = run();
 
     res.status(200).json({
       message: wasReassigned
@@ -1010,8 +994,8 @@ export const resolveReport = async (req, res, next) => {
     const notes = typeof req.body?.notes === 'string' ? req.body.notes.trim() : '';
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const existing = db.prepare('SELECT * FROM waste_reports WHERE id = ?').get(reportId);
+    await withTransaction(db, async () => {
+      const existing = await selectOne(db,'SELECT * FROM waste_reports WHERE id = ?',[reportId]);
       if (!existing) {
         throw new AppError('Report not found.', 404, 'NOT_FOUND');
       }
@@ -1026,7 +1010,7 @@ export const resolveReport = async (req, res, next) => {
 
       const nowIso = new Date().toISOString();
 
-      db.prepare(
+      await execute(db,
         `UPDATE waste_reports
          SET status = 'resolved',
              resolved_at = ?,
@@ -1035,18 +1019,18 @@ export const resolveReport = async (req, res, next) => {
              recollection_reason = NULL,
              updated_at = ?
          WHERE id = ?`
-      ).run(nowIso, req.user.id, notes || null, nowIso, reportId);
+      , [nowIso, req.user.id, notes || null, nowIso, reportId]);
 
-      db.prepare(
+      await execute(db,
         `UPDATE report_assignments
          SET resolution_decision = 'approved',
              resolution_reason = ?,
              resolved_by = ?,
              resolved_at = ?
          WHERE report_id = ? AND is_active = 1`
-      ).run(notes || 'Collection verified and approved.', req.user.id, nowIso, reportId);
+      , [notes || 'Collection verified and approved.', req.user.id, nowIso, reportId]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: 'collected',
         toStatus: 'resolved',
@@ -1055,8 +1039,6 @@ export const resolveReport = async (req, res, next) => {
         performedBy: req.user.id,
       });
     });
-
-    run();
 
     res.status(200).json({
       message: 'Collection approved and report marked as Resolved.',
@@ -1082,8 +1064,8 @@ export const requestRecollection = async (req, res, next) => {
 
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const existing = db.prepare('SELECT * FROM waste_reports WHERE id = ?').get(reportId);
+    await withTransaction(db, async () => {
+      const existing = await selectOne(db,'SELECT * FROM waste_reports WHERE id = ?',[reportId]);
       if (!existing) {
         throw new AppError('Report not found.', 404, 'NOT_FOUND');
       }
@@ -1099,7 +1081,7 @@ export const requestRecollection = async (req, res, next) => {
       const nowIso = new Date().toISOString();
 
       // Close previous attempt while preserving its proof image and notes in history
-      db.prepare(
+      await execute(db,
         `UPDATE report_assignments
          SET resolution_decision = 'recollection_requested',
              resolution_reason = ?,
@@ -1108,26 +1090,26 @@ export const requestRecollection = async (req, res, next) => {
              is_active = 0,
              ended_at = ?
          WHERE report_id = ? AND is_active = 1`
-      ).run(reason, req.user.id, nowIso, nowIso, reportId);
+      , [reason, req.user.id, nowIso, nowIso, reportId]);
 
       // Open a new active assignment attempt for the same collector with a fresh QR reference
       if (existing.assigned_collector_id) {
         const verificationCode = generateAssignmentCode(reportId);
-        db.prepare(
+        await execute(db,
           `INSERT INTO report_assignments (
             report_id, collector_id, assigned_by, reason, verification_code, is_active, created_at
           ) VALUES (?, ?, ?, ?, ?, 1, ?)`
-        ).run(
+        , [
           reportId,
           existing.assigned_collector_id,
           req.user.id,
           `Recollection requested: ${reason}`,
           verificationCode,
           nowIso
-        );
+        ]);
       }
 
-      db.prepare(
+      await execute(db,
         `UPDATE waste_reports
          SET status = 'assigned',
              collection_started_at = NULL,
@@ -1137,9 +1119,9 @@ export const requestRecollection = async (req, res, next) => {
              recollection_reason = ?,
              updated_at = ?
          WHERE id = ?`
-      ).run(reason, nowIso, reportId);
+      , [reason, nowIso, reportId]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: 'collected',
         toStatus: 'assigned',
@@ -1148,8 +1130,6 @@ export const requestRecollection = async (req, res, next) => {
         performedBy: req.user.id,
       });
     });
-
-    run();
 
     res.status(200).json({
       message: 'Another collection attempt has been requested.',
@@ -1166,15 +1146,15 @@ export const reopenReport = async (req, res, next) => {
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
     if (reason.length < 5) throw new AppError('Please provide a reason to reopen this report (at least 5 characters).', 400, 'VALIDATION_ERROR');
     const db = getDatabase();
-    db.transaction(() => {
-      const current = db.prepare('SELECT status FROM waste_reports WHERE id=?').get(reportId);
+    await withTransaction(db, async () => {
+      const current = await selectOne(db,'SELECT status FROM waste_reports WHERE id=?',[reportId]);
       if (!current) throw new AppError('Report not found.', 404, 'NOT_FOUND');
       if (current.status !== 'resolved') throw new AppError(`Only resolved reports can be reopened. Current status is "${current.status}".`, 409, 'INVALID_TRANSITION');
       const now = new Date().toISOString();
-      db.prepare("UPDATE waste_reports SET status='under_review',resolved_at=NULL,resolved_by=NULL,resolution_notes=NULL,assigned_collector_id=NULL,collection_started_at=NULL,updated_at=? WHERE id=?").run(now, reportId);
-      db.prepare("UPDATE report_assignments SET is_active=0,ended_at=?,invalidated_at=?,invalidation_reason='Report reopened for review.' WHERE report_id=? AND is_active=1").run(now, now, reportId);
-      recordStatusHistory(db, { reportId, fromStatus: current.status, toStatus: 'under_review', action: 'reopened', note: reason, performedBy: req.user.id });
-    })();
+      await execute(db,"UPDATE waste_reports SET status='under_review',resolved_at=NULL,resolved_by=NULL,resolution_notes=NULL,assigned_collector_id=NULL,collection_started_at=NULL,updated_at=? WHERE id=?",[now, reportId]);
+      await execute(db,"UPDATE report_assignments SET is_active=0,ended_at=?,invalidated_at=?,invalidation_reason='Report reopened for review.' WHERE report_id=? AND is_active=1",[now, now, reportId]);
+      await recordStatusHistory(db, { reportId, fromStatus: current.status, toStatus: 'under_review', action: 'reopened', note: reason, performedBy: req.user.id });
+    });
     res.status(200).json({ message: 'Report reopened for review.', report: await fetchFullAdminReport(db, reportId) });
   } catch (error) { next(error); }
 };

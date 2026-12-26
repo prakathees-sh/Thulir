@@ -1,12 +1,11 @@
 import app from './app.js';
 import { env } from './config/env.js';
-import { closeDatabase, initializeDatabase } from './db/index.js';
+import { closeDatabase, initializeApplicationDatabase } from './db/index.js';
 
 let server;
 
-const startServer = () => {
-  initializeDatabase();
-
+const startServer = async () => {
+  await initializeApplicationDatabase();
   server = app.listen(env.port, () => {
     console.log(`${env.appName} API listening on http://localhost:${env.port} (${env.nodeEnv})`);
   });
@@ -17,16 +16,17 @@ const shutdown = (signal) => {
 
   if (server) {
     server.close(() => {
-      closeDatabase();
-      process.exit(0);
+      void closeDatabase().finally(() => process.exit(0));
     });
   } else {
-    closeDatabase();
-    process.exit(0);
+    void closeDatabase().finally(() => process.exit(0));
   }
 };
 
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-startServer();
+startServer().catch((error) => {
+  console.error(`${env.appName} API startup failed: ${error.message}`);
+  process.exitCode = 1;
+});

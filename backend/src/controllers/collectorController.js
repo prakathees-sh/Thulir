@@ -1,5 +1,6 @@
 import { env } from '../config/env.js';
 import { getDatabase } from '../db/index.js';
+import { execute, selectAll, selectOne, withTransaction } from '../db/query.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { removeUploadedFileQuietly } from '../middleware/uploadMiddleware.js';
 import { getEffectivePriority } from '../utils/priorityEngine.js';
@@ -14,13 +15,11 @@ const parseReportId = (raw) => {
   return reportId;
 };
 
-const recordStatusHistory = (db, { reportId, fromStatus, toStatus, action, note, performedBy }) => {
-  db.prepare(
+const recordStatusHistory = (db, { reportId, fromStatus, toStatus, action, note, performedBy }) => execute(db,
     `INSERT INTO report_status_history (
       report_id, from_status, to_status, action, note, performed_by
     ) VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(reportId, fromStatus, toStatus, action, note || null, performedBy);
-};
+  , [reportId, fromStatus, toStatus, action, note || null, performedBy]);
 
 const TASK_SELECT = `
   SELECT
@@ -113,8 +112,8 @@ const mapTask = (row) => {
   };
 };
 
-const requireOwnedTaskRow = (db, reportId, collectorId) => {
-  const row = db.prepare(`${TASK_SELECT} WHERE r.id = ?`).get(reportId);
+const requireOwnedTaskRow = async (db, reportId, collectorId) => {
+  const row = await selectOne(db, `${TASK_SELECT} WHERE r.id = ?`, [reportId]);
   if (!row) {
     throw new AppError('Task not found.', 404, 'NOT_FOUND');
   }
@@ -124,17 +123,15 @@ const requireOwnedTaskRow = (db, reportId, collectorId) => {
   return row;
 };
 
-const fetchCollectorTaskDetail = (db, reportId, collectorId) => {
-  const row = requireOwnedTaskRow(db, reportId, collectorId);
-  const statusHistory = db
-    .prepare(
+const fetchCollectorTaskDetail = async (db, reportId, collectorId) => {
+  const row = await requireOwnedTaskRow(db, reportId, collectorId);
+  const statusHistory = (await selectAll(db,
       `SELECT h.id, h.from_status, h.to_status, h.action, h.note, h.performed_by,
               u.full_name AS performed_by_name, h.created_at
        FROM report_status_history h JOIN users u ON u.id=h.performed_by
        WHERE h.report_id = ?
        ORDER BY h.created_at DESC, h.id DESC`
-    )
-    .all(reportId)
+    , [reportId]))
     .map((h) => ({
       id: h.id,
       fromStatus: h.from_status,
@@ -152,12 +149,10 @@ const fetchCollectorTaskDetail = (db, reportId, collectorId) => {
   };
 };
 
-export const getCollectorDashboard = (req, res, next) => {
+export const getCollectorDashboard = async (req, res, next) => {
   try {
     const db = getDatabase();
-    const rows = db
-      .prepare(`${TASK_SELECT} WHERE r.assigned_collector_id = ? ORDER BY r.assigned_at DESC, r.id DESC`)
-      .all(req.user.id);
+    const rows = await selectAll(db, `${TASK_SELECT} WHERE r.assigned_collector_id = ? ORDER BY r.assigned_at DESC, r.id DESC`, [req.user.id]);
 
     const tasks = rows
       .map(mapTask)
@@ -179,9 +174,9 @@ export const getCollectorDashboard = (req, res, next) => {
       .sort((a, b) => (b.assignedAt || '').localeCompare(a.assignedAt || '') || b.id - a.id)
       .slice(0, 6);
 
-    const worker=getWorkerProfile(db,req.user.id);
-    const upcomingShifts=db.prepare(`SELECT s.*,u.full_name worker_name,p.district FROM worker_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN worker_profiles p ON p.user_id=u.id WHERE s.worker_id=? AND s.status='scheduled' AND s.ends_at>=? ORDER BY s.starts_at LIMIT 10`).all(req.user.id,new Date().toISOString()).map(mapShift);
-    const completedShifts=db.prepare(`SELECT s.*,u.full_name worker_name,p.district FROM worker_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN worker_profiles p ON p.user_id=u.id WHERE s.worker_id=? AND s.status='completed' ORDER BY s.ends_at DESC LIMIT 5`).all(req.user.id).map(mapShift);
+    const worker=await getWorkerProfile(db,req.user.id);
+    const upcomingShifts=(await selectAll(db,`SELECT s.*,u.full_name worker_name,p.district FROM worker_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN worker_profiles p ON p.user_id=u.id WHERE s.worker_id=? AND s.status='scheduled' AND s.ends_at>=? ORDER BY s.starts_at LIMIT 10`,[req.user.id,new Date().toISOString()])).map(mapShift);
+    const completedShifts=(await selectAll(db,`SELECT s.*,u.full_name worker_name,p.district FROM worker_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN worker_profiles p ON p.user_id=u.id WHERE s.worker_id=? AND s.status='completed' ORDER BY s.ends_at DESC LIMIT 5`,[req.user.id])).map(mapShift);
 
     res.status(200).json({
       summary,
@@ -195,12 +190,10 @@ export const getCollectorDashboard = (req, res, next) => {
   }
 };
 
-export const getCollectorAssignments = (req, res, next) => {
+export const getCollectorAssignments = async (req, res, next) => {
   try {
     const db = getDatabase();
-    const rows = db
-      .prepare(`${TASK_SELECT} WHERE r.assigned_collector_id = ? ORDER BY r.assigned_at DESC, r.id DESC`)
-      .all(req.user.id);
+    const rows = await selectAll(db, `${TASK_SELECT} WHERE r.assigned_collector_id = ? ORDER BY r.assigned_at DESC, r.id DESC`, [req.user.id]);
 
     const assignments = rows
       .map(mapTask)
@@ -212,18 +205,18 @@ export const getCollectorAssignments = (req, res, next) => {
   }
 };
 
-export const getCollectorTaskById = (req, res, next) => {
+export const getCollectorTaskById = async (req, res, next) => {
   try {
     const reportId = parseReportId(req.params.id);
     const db = getDatabase();
-    const task = fetchCollectorTaskDetail(db, reportId, req.user.id);
+    const task = await fetchCollectorTaskDetail(db, reportId, req.user.id);
     res.status(200).json({ task });
   } catch (error) {
     next(error);
   }
 };
 
-export const verifyAssignmentReference = (req, res, next) => {
+export const verifyAssignmentReference = async (req, res, next) => {
   try {
     const reportId = parseReportId(req.params.id);
     const reference =
@@ -234,7 +227,7 @@ export const verifyAssignmentReference = (req, res, next) => {
     }
 
     const db = getDatabase();
-    const row = requireOwnedTaskRow(db, reportId, req.user.id);
+    const row = await requireOwnedTaskRow(db, reportId, req.user.id);
 
     if (row.status !== 'assigned') {
       throw new AppError(
@@ -246,27 +239,25 @@ export const verifyAssignmentReference = (req, res, next) => {
 
     if (row.acceptance_status === 'pending') throw new AppError('Accept the team dispatch before verifying its assignment reference.', 409, 'ACCEPTANCE_REQUIRED');
 
-    const activeAssignment = db
-      .prepare(
+    const activeAssignment = await selectOne(db,
         `SELECT id, verification_code, verified_by_collector_at, expires_at, invalidated_at
          FROM report_assignments
          WHERE report_id = ? AND collector_id = ? AND is_active = 1
          ORDER BY id DESC
          LIMIT 1`
-      )
-      .get(reportId, req.user.id);
+      , [reportId, req.user.id]);
 
     if (!activeAssignment || !activeAssignment.verification_code || activeAssignment.invalidated_at) {
       throw new AppError('No active assignment reference found for this task.', 404, 'NOT_FOUND');
     }
 
     if (activeAssignment.expires_at && new Date(activeAssignment.expires_at) <= new Date()) {
-      db.prepare(`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome,note) VALUES (?, ?, ?, 'expired', 'Assignment reference expired.')`).run(activeAssignment.id, reportId, req.user.id);
+      await execute(db,`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome,note) VALUES (?, ?, ?, 'expired', 'Assignment reference expired.')`,[activeAssignment.id, reportId, req.user.id]);
       throw new AppError('This assignment reference has expired.', 410, 'EXPIRED_REFERENCE');
     }
 
     if (!safeCompareCodes(reference, activeAssignment.verification_code)) {
-      db.prepare(`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome,note) VALUES (?, ?, ?, 'invalid_code', 'Reference did not match active assignment.')`).run(activeAssignment.id, reportId, req.user.id);
+      await execute(db,`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome,note) VALUES (?, ?, ?, 'invalid_code', 'Reference did not match active assignment.')`,[activeAssignment.id, reportId, req.user.id]);
       throw new AppError(
         'Invalid or mismatched assignment reference code for this task.',
         400,
@@ -276,13 +267,13 @@ export const verifyAssignmentReference = (req, res, next) => {
 
     if (!activeAssignment.verified_by_collector_at) {
       const nowIso = new Date().toISOString();
-      db.transaction(() => {
-        db.prepare(
+      await withTransaction(db, async () => {
+        await execute(db,
           `UPDATE report_assignments SET verified_by_collector_at = ? WHERE id = ?`
-        ).run(nowIso, activeAssignment.id);
-        db.prepare(`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome) VALUES (?, ?, ?, 'verified')`).run(activeAssignment.id, reportId, req.user.id);
+        , [nowIso, activeAssignment.id]);
+        await execute(db,`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome) VALUES (?, ?, ?, 'verified')`,[activeAssignment.id, reportId, req.user.id]);
 
-        recordStatusHistory(db, {
+        await recordStatusHistory(db, {
           reportId,
           fromStatus: 'assigned',
           toStatus: 'assigned',
@@ -290,27 +281,27 @@ export const verifyAssignmentReference = (req, res, next) => {
           note: 'Collector verified the assignment reference code.',
           performedBy: req.user.id,
         });
-      })();
+      });
     } else {
-      db.prepare(`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome) VALUES (?, ?, ?, 'already_verified')`).run(activeAssignment.id, reportId, req.user.id);
+      await execute(db,`INSERT INTO assignment_verification_history(assignment_id,report_id,attempted_by,outcome) VALUES (?, ?, ?, 'already_verified')`,[activeAssignment.id, reportId, req.user.id]);
     }
 
     res.status(200).json({
       message: 'Assignment reference verified.',
-      task: fetchCollectorTaskDetail(db, reportId, req.user.id),
+      task: await fetchCollectorTaskDetail(db, reportId, req.user.id),
     });
   } catch (error) {
     next(error);
   }
 };
 
-export const startCollection = (req, res, next) => {
+export const startCollection = async (req, res, next) => {
   try {
     const reportId = parseReportId(req.params.id);
     const db = getDatabase();
 
-    const run = db.transaction(() => {
-      const row = requireOwnedTaskRow(db, reportId, req.user.id);
+    await withTransaction(db, async () => {
+      const row = await requireOwnedTaskRow(db, reportId, req.user.id);
 
       if (row.status !== 'assigned') {
         throw new AppError(
@@ -332,17 +323,17 @@ export const startCollection = (req, res, next) => {
 
       const nowIso = new Date().toISOString();
 
-      db.prepare(
+      await execute(db,
         `UPDATE waste_reports SET collection_started_at = ?, updated_at = ? WHERE id = ?`
-      ).run(nowIso, nowIso, reportId);
+      , [nowIso, nowIso, reportId]);
 
-      db.prepare(
+      await execute(db,
         `UPDATE report_assignments
          SET collection_started_at = ?
          WHERE report_id = ? AND collector_id = ? AND is_active = 1`
-      ).run(nowIso, reportId, req.user.id);
+      , [nowIso, reportId, req.user.id]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: 'assigned',
         toStatus: 'assigned',
@@ -352,18 +343,16 @@ export const startCollection = (req, res, next) => {
       });
     });
 
-    run();
-
     res.status(200).json({
       message: 'Collection started. Upload an after-collection photo when finished.',
-      task: fetchCollectorTaskDetail(db, reportId, req.user.id),
+      task: await fetchCollectorTaskDetail(db, reportId, req.user.id),
     });
   } catch (error) {
     next(error);
   }
 };
 
-export const submitCollectionProof = (req, res, next) => {
+export const submitCollectionProof = async (req, res, next) => {
   const uploadedFilePath = req.file?.path;
 
   try {
@@ -378,7 +367,7 @@ export const submitCollectionProof = (req, res, next) => {
     if (outcome === 'partial' && reason.length < 5) throw new AppError('Please explain why collection was only partial (at least 5 characters).', 400, 'VALIDATION_ERROR');
 
     const db = getDatabase();
-    const row = requireOwnedTaskRow(db, reportId, req.user.id);
+    const row = await requireOwnedTaskRow(db, reportId, req.user.id);
 
     if (row.status !== 'assigned') {
       throw new AppError(
@@ -409,8 +398,8 @@ export const submitCollectionProof = (req, res, next) => {
     const proofImagePath = env.isProduction ? req.file.path : `/uploads/proofs/${req.file.filename}`;
     const nowIso = new Date().toISOString();
 
-    const run = db.transaction(() => {
-      db.prepare(
+    await withTransaction(db, async () => {
+      await execute(db,
         `UPDATE waste_reports
          SET status = ?,
              proof_image_path = ?,
@@ -421,9 +410,9 @@ export const submitCollectionProof = (req, res, next) => {
              recollection_reason = NULL,
              updated_at = ?
          WHERE id = ?`
-      ).run(outcome === 'partial' ? 'assigned' : 'collected', proofImagePath, notes || null, nowIso, outcome, outcome === 'partial' ? reason : null, nowIso, reportId);
+      , [outcome === 'partial' ? 'assigned' : 'collected', proofImagePath, notes || null, nowIso, outcome, outcome === 'partial' ? reason : null, nowIso, reportId]);
 
-      db.prepare(
+      await execute(db,
         `UPDATE report_assignments
          SET proof_image_path = ?,
              collection_notes = ?,
@@ -431,9 +420,9 @@ export const submitCollectionProof = (req, res, next) => {
              collection_exception_reason = ?,
              collected_at = ?
          WHERE report_id = ? AND collector_id = ? AND is_active = 1`
-      ).run(proofImagePath, notes || null, outcome, outcome === 'partial' ? reason : null, nowIso, reportId, req.user.id);
+      , [proofImagePath, notes || null, outcome, outcome === 'partial' ? reason : null, nowIso, reportId, req.user.id]);
 
-      recordStatusHistory(db, {
+      await recordStatusHistory(db, {
         reportId,
         fromStatus: 'assigned',
         toStatus: 'collected',
@@ -443,11 +432,9 @@ export const submitCollectionProof = (req, res, next) => {
       });
     });
 
-    run();
-
     res.status(200).json({
       message: outcome === 'partial' ? 'Partial collection recorded. The task remains open for follow-up.' : 'Collection proof submitted. Report is now marked Collected and awaiting admin verification.',
-      task: fetchCollectorTaskDetail(db, reportId, req.user.id),
+      task: await fetchCollectorTaskDetail(db, reportId, req.user.id),
     });
   } catch (error) {
     removeUploadedFileQuietly(uploadedFilePath);
@@ -455,25 +442,24 @@ export const submitCollectionProof = (req, res, next) => {
   }
 };
 
-export const reportCollectionBlocked = (req, res, next) => {
+export const reportCollectionBlocked = async (req, res, next) => {
   try {
     const reportId = parseReportId(req.params.id);
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
     if (reason.length < 5) throw new AppError('Please explain why collection is blocked (at least 5 characters).', 400, 'VALIDATION_ERROR');
     const db = getDatabase();
-    const run = db.transaction(() => {
-      const row = requireOwnedTaskRow(db, reportId, req.user.id);
+    await withTransaction(db, async () => {
+      const row = await requireOwnedTaskRow(db, reportId, req.user.id);
       if (row.status !== 'assigned' || row.acceptance_status === 'pending') throw new AppError('Only an accepted assigned task can be marked blocked.', 409, 'INVALID_TRANSITION');
       const now = new Date().toISOString();
-      db.prepare("UPDATE waste_reports SET collection_outcome='blocked',collection_exception_reason=?,updated_at=? WHERE id=?").run(reason, now, reportId);
-      recordStatusHistory(db, { reportId, fromStatus: row.status, toStatus: row.status, action: 'collection_blocked', note: reason, performedBy: req.user.id });
+      await execute(db,"UPDATE waste_reports SET collection_outcome='blocked',collection_exception_reason=?,updated_at=? WHERE id=?",[reason, now, reportId]);
+      await recordStatusHistory(db, { reportId, fromStatus: row.status, toStatus: row.status, action: 'collection_blocked', note: reason, performedBy: req.user.id });
     });
-    run();
-    res.status(200).json({ message: 'Collection blockage recorded.', task: fetchCollectorTaskDetail(db, reportId, req.user.id) });
+    res.status(200).json({ message: 'Collection blockage recorded.', task: await fetchCollectorTaskDetail(db, reportId, req.user.id) });
   } catch (error) { next(error); }
 };
 
-export const reportCollectionDelay = (req, res, next) => {
+export const reportCollectionDelay = async (req, res, next) => {
   try {
     const reportId = parseReportId(req.params.id);
     const kind = req.body?.kind;
@@ -481,10 +467,10 @@ export const reportCollectionDelay = (req, res, next) => {
     if (!['delay', 'vehicle_unavailable'].includes(kind)) throw new AppError('Choose a delay or vehicle unavailability event.', 400, 'VALIDATION_ERROR');
     if (reason.length < 5) throw new AppError('Please provide a reason of at least 5 characters.', 400, 'VALIDATION_ERROR');
     const db = getDatabase();
-    const row = requireOwnedTaskRow(db, reportId, req.user.id);
+    const row = await requireOwnedTaskRow(db, reportId, req.user.id);
     if (row.status !== 'assigned' || row.acceptance_status === 'pending') throw new AppError('Only an accepted active collection task can report a delay.', 409, 'INVALID_TRANSITION');
     const action = kind === 'vehicle_unavailable' ? 'vehicle_unavailable' : 'collection_delay_reported';
-    recordStatusHistory(db, { reportId, fromStatus: row.status, toStatus: row.status, action, note: reason, performedBy: req.user.id });
-    res.status(200).json({ message: 'Operational issue recorded. The task remains active.', task: fetchCollectorTaskDetail(db, reportId, req.user.id) });
+    await recordStatusHistory(db, { reportId, fromStatus: row.status, toStatus: row.status, action, note: reason, performedBy: req.user.id });
+    res.status(200).json({ message: 'Operational issue recorded. The task remains active.', task: await fetchCollectorTaskDetail(db, reportId, req.user.id) });
   } catch (error) { next(error); }
 };

@@ -8,6 +8,9 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
+    "db:migrate:postgres": "node src/db/runPostgresMigrations.js",
+    "db:import:sqlite": "node src/db/importSqliteToPostgres.js",
+    "test": "node --test tests/*.test.js",
     "storage:migrate-uploads": "node src/db/migrateUploadsToBlob.js",
     "seed:staff": "node src/db/seedStaff.js",
     "seed:admin": "node src/db/seedAdmin.js",

@@ -1,4 +1,4 @@
-import { getDatabase, closeDatabase } from './connection.js';
+import { getDatabase as getSQLiteDatabase, closeDatabase as closeSQLiteDatabase } from './connection.js';
 import {
   migrateFacilitiesColumns,
   migrateM4Columns,
@@ -14,14 +14,37 @@ import {
   migrateL7OperationalAnalytics,
 } from './migrations.js';
 import { SCHEMA_STATEMENTS, EXPECTED_TABLES } from './schema.js';
+import { PostgresDatabase } from './postgres.js';
+import { applyPostgresMigrations } from './postgresMigrations.js';
+import { env } from '../config/env.js';
+
+let postgresInstance = null;
+let activeDatabase = null;
+
+export const initializePostgresDatabase = async (connectionString = env.databaseUrl, options = {}) => {
+  if (!connectionString) throw new Error('DATABASE_URL is required for PostgreSQL initialization.');
+  if (postgresInstance) return postgresInstance;
+  const candidate = new PostgresDatabase(connectionString, options);
+  try {
+    await candidate.query('SELECT 1');
+    await applyPostgresMigrations(candidate);
+    postgresInstance = candidate;
+    activeDatabase = candidate;
+    return postgresInstance;
+  } catch (error) {
+    await candidate.close();
+    throw error;
+  }
+};
 
 export const initializeDatabase = () => {
   if (process.env.NODE_ENV === 'production') {
     throw new Error(
-      'Production startup is blocked: this build still uses synchronous SQLite queries and does not yet have a PostgreSQL runtime adapter. Do not deploy with ephemeral function storage.'
+      'SQLite initialization is disabled in production. Configure DATABASE_URL to use PostgreSQL.'
     );
   }
   const db = getDatabase();
+  activeDatabase = db;
 
   const isIndexStatement = (stmt) => /^CREATE\s+(UNIQUE\s+)?INDEX/i.test(stmt.trimStart());
   const tableStatements = SCHEMA_STATEMENTS.filter((stmt) => !isIndexStatement(stmt));
@@ -57,6 +80,20 @@ export const initializeDatabase = () => {
   return db;
 };
 
+export async function initializeApplicationDatabase() {
+  if (env.isProduction && !env.databaseUrl) {
+    throw new Error('DATABASE_URL is required in production; PostgreSQL is required and SQLite fallback is disabled.');
+  }
+  if (env.databaseUrl) {
+    const schema = process.env.NODE_ENV === 'test' ? process.env.THULIR_PG_TEST_SCHEMA : undefined;
+    return initializePostgresDatabase(env.databaseUrl, schema ? { schema } : {});
+  }
+  if (env.isProduction) {
+    throw new Error('Production startup is blocked because PostgreSQL is not configured.');
+  }
+  return initializeDatabase();
+}
+
 export const checkDatabaseHealth = () => {
   try {
     const db = getDatabase();
@@ -89,4 +126,32 @@ export const checkDatabaseHealth = () => {
   }
 };
 
-export { getDatabase, closeDatabase };
+export const checkPostgresDatabaseHealth = async (db = postgresInstance) => {
+  if (!db) return { status: 'disconnected', engine: 'postgres', schemaReady: false };
+  try {
+    const [probe, tables] = await Promise.all([
+      db.query('SELECT 1 AS ok'),
+      db.query("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' ORDER BY table_name"),
+    ]);
+    const names = tables.rows.map((row) => row.table_name);
+    return {
+      status: probe.rows[0]?.ok === 1 ? 'connected' : 'disconnected',
+      engine: 'postgres',
+      schemaReady: EXPECTED_TABLES.every((table) => names.includes(table)),
+      tables: names,
+    };
+  } catch (error) {
+    return { status: 'disconnected', engine: 'postgres', error: error.message };
+  }
+};
+
+export const getDatabase = () => activeDatabase || getSQLiteDatabase();
+export const closeDatabase = async () => {
+  if (postgresInstance) {
+    const instance = postgresInstance;
+    postgresInstance = null;
+    await instance.close();
+  }
+  activeDatabase = null;
+  closeSQLiteDatabase();
+};

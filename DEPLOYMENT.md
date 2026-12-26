@@ -1,48 +1,154 @@
-# Thulir deployment preparation status
+# Thulir deployment preparation
 
-## Current state
+## Readiness
 
-The backend is **not ready for a production Vercel deployment**. The application has 171 synchronous SQLite query sites and SQLite transactions across its controllers and middleware. `pg` is not a drop-in replacement: PostgreSQL queries are asynchronous, so enabling `DATABASE_URL` without converting those call sites would break authentication, reports, dispatch, workforce and admin routes. Production startup currently fails closed in `backend/src/db/index.js` to avoid silently creating an ephemeral SQLite database on a Function instance. The existing SQLite file is not modified by this deployment work.
+**NOT READY for production deployment.** The PostgreSQL request path is implemented and passed the local SQLite and PostgreSQL suites. Production startup now uses PostgreSQL when `DATABASE_URL` is set, and fails closed when it is missing or invalid. No services have been provisioned and no deployment has been performed.
 
-Local development remains SQLite based. Vercel Blob support is implemented for report photos and collector proof images in a **private** Blob store, using an in-memory multipart upload capped at 4 MiB (below Vercel's 4.5 MB Function request limit). Private Blob reads pass through an authenticated media endpoint that checks report ownership, collector assignment, organization request, or admin role. In production, image review providers that only accept local filesystem paths are marked unavailable for Blob URLs.
+Remaining blockers are outside the validated local code path: no Render/Vercel projects or domains exist, private Blob access has only been tested with a mock reader, the production administrator bootstrap is not defined, and authenticated companion access still requires a same-origin route through the website. Cross-provider cookie and TLS behavior must be tested on the selected preview domains.
 
-## Services and configuration once the PostgreSQL adapter is completed
+## Verified local state
 
-Create a Neon PostgreSQL project and a **private** Vercel Blob store. Configure these backend environment variables in Vercel (Production and Preview as appropriate):
+The async PostgreSQL helper is used by request-path controllers, middleware, services, and workforce helpers. A search for `.prepare(` in `backend/src/controllers`, `backend/src/middleware`, `backend/src/services`, and `backend/src/utils` returns no results. Remaining synchronous SQLite usage is limited to the local SQLite adapter and migration/startup path, SQLite-only seed scripts, and the read-only importer source connection. Those are not used by production API requests.
 
-| Variable | Value |
+PostgreSQL migrations are versioned under `backend/src/db/postgresMigrations/` and run before the server listens. SQLite remains the local default when `DATABASE_URL` is absent outside production. Production requires PostgreSQL and never falls back to SQLite. The SQLite importer opens its source read-only, applies IDs and relationships in dependency order, maps local image paths to private Blob URLs, checks row counts, and uses conflict-safe inserts.
+
+Latest verification on 2026-12-25:
+
+| Check | Result |
 | --- | --- |
-| `DATABASE_URL` | Neon pooled connection string, including credentials and database name |
-| `BLOB_STORE_ID` | Store ID, normally injected when the private Blob store is connected to this Vercel project |
-| `VERCEL_OIDC_TOKEN` | Injected by Vercel at runtime for connected Blob store access; do not set manually |
-| `BLOB_READ_WRITE_TOKEN` | Optional private store read/write token for local or non-Vercel execution; prefer Vercel OIDC in deployment |
-| `CORS_ORIGINS` | Comma-separated exact browser origins, such as `https://thulir.example` (no wildcard and no trailing slash) |
-| `NODE_ENV` | `production` (Vercel normally supplies this for production deployments) |
+| Backend SQLite + PostgreSQL suite | **56 passed, 0 failed, 0 skipped** |
+| PostgreSQL adapter / HTTP / startup tests | **5 passed, 0 failed**; includes isolated schema migration, broad role/workflow HTTP coverage, missing/invalid configuration rejection, and production initialization against a disposable PostgreSQL database |
+| Frontend production build | **Passed**; Vite warns that the application and MapLibre chunks exceed 500 kB minified |
+| AR Companion tests | **22 passed, 0 failed, 0 skipped** |
+| AR Companion production build | **Passed** |
+| JavaScript syntax checks for converted controllers, helpers, adapter, and integration tests | **Passed** |
+| `git diff --check` | **Passed** |
+| Real browser, camera, GPS, provider database, and private Blob checks | **Not performed** |
+
+The PostgreSQL HTTP integration test covers authentication and admin approval, citizen report creation/read and lifecycle, image review, duplicate intelligence, priorities, admin dashboard, collectors, workforce teams/workers/shifts/schedules, dispatch and acceptance, collector verification/start/proof/recollection, organizations and organization requests, facility management/receipt/processing/retry/history, rewards and leaderboard privacy, analytics, health, and private-media authorization with a mock store. Existing SQLite tests additionally cover workflow failure paths such as team availability, shift conflicts, leave, collector issue reporting, disputes, and rejection. This does not validate a hosted PostgreSQL provider or every possible browser interaction.
+
+Run checks from a disposable local PostgreSQL cluster with:
+
+```sh
+cd backend
+THULIR_PG_TEST_URL='postgresql://USER:PASSWORD@127.0.0.1:5432/TEST_DATABASE' npm test
+```
+
+The PostgreSQL tests create isolated schemas and one temporary database, then remove only those test resources. Do not use a production URL for `THULIR_PG_TEST_URL`.
+
+## Runtime and environment
+
+Backend scripts are defined in `backend/package.json`. Node 20 or newer is recommended for the current dependency set.
+
+| Variable | Purpose |
+| --- | --- |
+| `NODE_ENV` | Use `production` on Render; local defaults to development |
+| `PORT` | HTTP port; Render supplies this automatically |
+| `DATABASE_URL` | PostgreSQL connection string; required in production |
+| `CORS_ORIGINS` | Exact browser origins, comma separated; no wildcard |
 | `SESSION_COOKIE_NAME` | Optional; defaults to `ecotrack_session` |
-| `SESSION_TTL_HOURS` | Optional; defaults to `24` |
+| `SESSION_TTL_HOURS` | Optional; defaults to 24 |
+| `BLOB_STORE_ID` | Private Vercel Blob store identifier for runtime access |
+| `BLOB_READ_WRITE_TOKEN` | Private Blob token for trusted migration tooling and non-OIDC runtime access; never expose to browser variables |
+| `FRONTEND_ORIGIN` | Optional frontend origin used by companion integration/configuration |
+| `VITE_API_BASE_URL` | Frontend API origin; prefer a same-origin `/api` proxy in production |
+| `VITE_APP_NAME` | Optional frontend brand label |
+| `VITE_AR_COMPANION_URL` | Optional same-origin companion path, expected to be `/ar/` after proxy setup |
 
-Keep `ADMIN_SEED_EMAIL`, `ADMIN_SEED_PASSWORD`, `ADMIN_SEED_NAME`, staff seed variables, `DB_PATH`, and `UPLOADS_DIR` out of production unless a reviewed production seed/migration tool explicitly needs them. Never place credentials in `VITE_*` variables.
+Do not put `DATABASE_URL`, Blob tokens, or other credentials in any `VITE_*` variable. Keep `.env` files out of Git.
 
-For the frontend Vercel project, set `VITE_API_BASE_URL` to the deployed backend origin (for example `https://api.thulir.example`) and `VITE_APP_NAME=Thulir`. Use a custom frontend/backend domain pair under the same registrable domain (for example `app.thulir.example` and `api.thulir.example`): the browser sends the host-only cookie to the backend domain, and the cross-origin request remains same-site under `SameSite=Lax`. Add the frontend's exact origin to backend `CORS_ORIGINS`. Do not use unrelated `*.vercel.app` domains for authenticated production traffic without a same-origin proxy.
+## Local startup
 
-Set each Vercel project's Root Directory to its own folder: `frontend` and `backend`. Frontend framework: Vite; build command: `npm run build`; output directory: `dist`. Backend framework: Express; Node.js runtime; Express entrypoint `src/app.js`; no static output directory. Its local start command remains `npm start`. Both folders now include `.env.example` placeholders and `vercel.json` files. Configure Preview and Production variables separately. Preview must use its own Neon database/branch and private Blob store or isolated prefixes; do not point Preview at production data.
+Start PostgreSQL locally if you want to exercise the PostgreSQL mode; otherwise the backend uses the existing SQLite development database.
 
-## Remaining blockers
+```sh
+# Terminal 1: backend, default port 5000
+cd backend
+npm install
+npm run dev
 
-1. Convert all synchronous SQLite controller, auth middleware, migration, and seed operations to an asynchronous PostgreSQL adapter and add versioned PostgreSQL migrations. Preserve all current tables and foreign keys, then provide an idempotent SQLite-to-Postgres importer that preserves the original SQLite file.
-2. Add database-backed integration tests against a temporary PostgreSQL database and verify the complete workflows before removing the production startup guard.
-3. The read-only Blob upload mapper is available as `cd backend && BLOB_READ_WRITE_TOKEN=... npm run storage:migrate-uploads -- --out=/safe/path/uploads-blob-map.json`. It writes deterministic private Blob objects and a reference mapping, and leaves the SQLite database and local uploads intact. The PostgreSQL importer still needs to consume that mapping when it imports image columns. Current local URLs continue to work locally, but local files are not available to Vercel Functions.
-4. Deployment checks against Neon and Blob require the project owner's Vercel/Neon credentials. No deployed tests were run as part of this change.
+# Terminal 2: main website, default port 5173
+cd frontend
+npm install
+npm run dev
 
-Do not remove the fail-closed production guard until blockers 1 and 2 are complete. Removing it now would make the website appear deployed while storing data in non-persistent function storage.
+# Terminal 3: companion, default port 5174
+cd /home/arch/tulidar/companion
+npm install
+npm run dev
+```
 
-## Deployment sequence after blockers are closed
+For PostgreSQL locally, set `DATABASE_URL` in the backend environment before starting. The backend applies migrations on startup. The companion Vite server proxies `/api` to `http://localhost:5000`. Camera access on mobile requires a secure context such as HTTPS.
 
-1. Create Neon and run the versioned migrations against a new database/branch.
-2. Run the read-only SQLite-to-Postgres import and verify row counts, foreign keys, sequences, roles, sessions and assignments. Keep the SQLite file as the rollback source.
-3. Create a private Blob store connected to the backend Vercel project. Run the upload mapping command above from a trusted machine with `BLOB_READ_WRITE_TOKEN`; have the importer replace only mapped local URLs in the Postgres target.
-4. Configure backend Production and Preview variables separately. Use separate Neon branches and private Blob stores for Preview.
-5. Create the backend Vercel project with Root Directory `backend`, Express framework, and Node.js runtime. Confirm `/api/health` and authenticated workflow tests on Preview.
-6. Create the frontend Vercel project with Root Directory `frontend`, Vite framework, build command `npm run build`, output `dist`. Set `VITE_API_BASE_URL` to the backend's stable custom origin and `VITE_APP_NAME=Thulir`.
-7. Add the frontend exact origin to backend `CORS_ORIGINS`; configure sibling custom domains (for example `app.thulir.example` and `api.thulir.example`) and test registration, login, cookies, media access and logout on Preview.
-8. Promote to Production only after the cloud-backed workflow and persistence checks pass. No step here deploys or provisions a paid service automatically.
+## Database migration and existing data
+
+Apply versioned migrations as an explicit operation:
+
+```sh
+cd backend
+DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require' npm run db:migrate:postgres
+```
+
+To move a local SQLite database, first map uploads into a private Blob store from a trusted machine, then import into a migrated PostgreSQL target:
+
+```sh
+cd backend
+BLOB_READ_WRITE_TOKEN='PRIVATE_STORE_TOKEN' npm run storage:migrate-uploads -- --out=/secure/path/uploads-blob-map.json
+DATABASE_URL='postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=require' npm run db:import:sqlite -- --sqlite=./data/ecotrack.db --mapping=/secure/path/uploads-blob-map.json
+```
+
+Use a new target or a verified backup. The source SQLite file and local uploads are not modified by these commands. The importer intentionally fails if image references lack valid private Blob mappings or if final row counts differ.
+
+## Hosting layout
+
+The planned architecture is a Vercel website and companion behind a same-origin website host, a Render Express service, Render PostgreSQL, and private Vercel Blob storage. This is a plan, not an existing deployment.
+
+| Component | Project root | Build | Runtime / output |
+| --- | --- | --- | --- |
+| Backend on Render | `backend` | `npm install` | `npm start`, health check `/api/health` |
+| PostgreSQL on Render | Managed database | `npm run db:migrate:postgres` as a controlled release step | Use private/internal URL and provider TLS settings |
+| Website on Vercel | `frontend` | `npm run build` | Vite `dist` |
+| AR Companion on Vercel | Separate project at `/home/arch/tulidar/companion` | `npm run build` | Vite `dist`; `vercel.json` supplies SPA fallback |
+| Private image store | Vercel Blob private store | Not part of frontend build | Backend-only authenticated reads |
+
+`/api/health` reports database connectivity and schema readiness. Vercel project roots and domains are not configured in this repository. No `render.yaml` is supplied because the final database identifiers, service names, and secrets do not exist yet.
+
+### Authentication and companion routing
+
+The current session cookie is `HttpOnly`, host-only, `SameSite=Lax`, and `Secure` in production. A direct browser call from a Vercel website domain to an unrelated Render domain is not assumed to work with that cookie. Prefer routing `/api/*` through the website origin to Render, so the browser sees the cookie on its website host. Set `CORS_ORIGINS` to the exact website origin for any cross-origin requests that remain.
+
+The companion calls relative `/api` paths with credentials and has no separate identity bridge. The companion must be mounted at a same-origin path such as `https://APP_HOST/ar/`, with its built static content served through the website Vercel project. Configure a Vercel rewrite for `/ar` and `/ar/*` to the companion project’s actual deployment origin, and ensure companion asset paths resolve from that mount. Configure the website’s `/api/*` proxy to the actual Render backend origin before launch. Those origins do not exist yet, so these provider-specific rewrite destinations remain manual configuration. Do not point `VITE_AR_COMPANION_URL` at a separate Vercel hostname unless an authenticated identity bridge is implemented and reviewed.
+
+## Private storage verification
+
+The API still authorizes a report owner, assigned collector, organization, or admin before reading a mapped private Blob object. PostgreSQL HTTP tests cover denial, authorized streaming, and missing-object behavior with a test adapter. They do **not** call Vercel Blob. Before production, create a private store, configure backend-only access, upload a non-sensitive preview object, verify authorized and unauthorized requests through the deployed backend, and confirm the token is absent from frontend bundles and browser requests. No storage account has been created here.
+
+## First administrator and deployment order
+
+`seed:admin` is a local SQLite development seed and is not a production bootstrap. There is no approved production administrator bootstrap yet; this blocks an operable launch. Define a one-time secure procedure before provisioning production accounts. Do not reuse development seed credentials.
+
+After the blockers are closed:
+
+1. Review current Render, Vercel, PostgreSQL, and Blob pricing and plan limits; no pricing has been checked or services provisioned.
+2. Create preview PostgreSQL and private Blob resources. Set `DATABASE_URL` only on the backend, apply migrations, and verify `/api/health`.
+3. Complete the SQLite-to-PostgreSQL import/reconciliation if existing production data is in scope; preserve a source backup and the private mapping file.
+4. Deploy the backend preview on Render, then configure the Vercel website API rewrite and `CORS_ORIGINS` for the exact website origin.
+5. Deploy the companion static project and configure the website same-origin `/ar` rewrite and `/api` proxy. Confirm the citizen session survives the journey and the return link works.
+6. Perform manual citizen, admin, organization, collector, rewards, media, camera, GPS, and mobile browser checks. Establish the first administrator using the reviewed bootstrap procedure.
+7. Take provider backups, review rollback, then repeat configuration and data migration for production. Do not promote traffic until preview checks pass.
+
+## Rollback
+
+Keep a provider-supported PostgreSQL backup and the untouched SQLite source and local upload files until reconciliation is complete. Roll application services back to the previous compatible revisions while keeping the database schema at its current version unless backward compatibility has been confirmed. Do not rerun the importer as a rollback; it does not reverse changes. Restore a database backup only under an approved recovery procedure after writes stop. Reconcile media separately.
+
+## Remaining manual checks
+
+- Create Render/Vercel projects, choose domains, review costs and set private environment variables.
+- Verify Render PostgreSQL TLS, connection pool sizing, migrations, backups, restore, and production health checks.
+- Configure website `/api` and `/ar` same-origin rewrites with the real provider URLs and verify cookies over HTTPS.
+- Configure real private Blob access and run authenticated media checks.
+- Define and execute first production administrator bootstrap.
+- Run real browser camera, GPS, permission-denied, responsive, Tamil/Hindi, and role-specific end-to-end checks.
+- Review the large frontend/MapLibre build chunks and confirm acceptable production loading on target devices.
+
+No services were deployed, no remote Git action was performed, and no cloud credentials were used.

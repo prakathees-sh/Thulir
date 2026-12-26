@@ -4,7 +4,7 @@ import { env } from './config/env.js';
 import { AppError, errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { requestLogger } from './middleware/requestLogger.js';
 import apiRoutes from './routes/index.js';
-import { initializeDatabase } from './db/index.js';
+import { initializeApplicationDatabase } from './db/index.js';
 
 const app = express();
 
@@ -13,15 +13,14 @@ app.set('trust proxy', 1);
 
 // Vercel invokes the exported Express app without running src/server.js.
 // Initialize the schema once per warm function instance before serving routes.
-let databaseReady = false;
-app.use((_req, _res, next) => {
+let databaseReady;
+app.use(async (_req, _res, next) => {
   try {
-    if (!databaseReady) {
-      initializeDatabase();
-      databaseReady = true;
-    }
+    databaseReady ||= initializeApplicationDatabase();
+    await databaseReady;
     next();
   } catch (error) {
+    databaseReady = undefined;
     next(error);
   }
 });

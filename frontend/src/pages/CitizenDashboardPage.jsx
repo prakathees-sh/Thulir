@@ -111,7 +111,18 @@ export default function CitizenDashboardPage({ user, onSelectNav, onViewReport }
         </>}
       </section>
 
-      <Card as="section" id="citizen-rewards" className="citizen-plant-card" padding="p-5 sm:p-6">
+      <div className="citizen-dashboard-columns">
+        <section className="citizen-recent-card" aria-labelledby="citizen-recent-title">
+        <div className="mb-3 flex items-end justify-between gap-3"><div><p className="citizen-card-kicker"><ClipboardList className="h-4 w-4" aria-hidden="true" />{t('citizen.yourReports')}</p><h2 id="citizen-recent-title" className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.recentReports')}</h2></div><button type="button" onClick={() => onSelectNav('my-reports')} className="min-h-10 shrink-0 rounded-control px-3 text-sm font-semibold text-action-primary hover:bg-surface-muted">{t('citizen.viewAll')}<span aria-hidden="true"> →</span></button></div>
+        {reportsLoading ? <CardSkeleton count={2} className="grid gap-3" /> : reportsError ? <ErrorState title={t('citizen.reportsUnavailable')} message={t('citizen.dashboardLoadError')} onRetry={() => loadReports()} retryLabel={t('common.tryAgain')} /> : summary.recent.length === 0 ? <EmptyState title={t('citizen.noReportsTitle')} description={t('citizen.noReportsHint')} action={<Button variant="primary" onClick={() => onSelectNav('report')}>{t('landing.reportWaste')}</Button>} /> : <div className="citizen-recent-list">{summary.recent.map((report) => <article key={report.id} className="citizen-report-row">
+          <span className="citizen-report-index">#{report.id}</span>
+          <div className="min-w-0 flex-1"><h3 className="truncate text-sm font-semibold text-charcoal-900">{report.issueCategory ? t(`issueCategories.${report.issueCategory}`, report.issueCategory) : t(`categories.${report.category}`, report.category)}</h3><p className="mt-1 text-xs text-charcoal-500">{formatDate(report.createdAt, i18n.language)} · {report.latitude !== null && report.latitude !== undefined && report.longitude !== null && report.longitude !== undefined && report.latitude !== '' && report.longitude !== '' && Number.isFinite(Number(report.latitude)) && Number.isFinite(Number(report.longitude)) ? `${Number(report.latitude).toFixed(4)}, ${Number(report.longitude).toFixed(4)}` : t('citizen.locationUnavailable')}</p>{report.isDemo && <span className="mt-1 inline-block rounded-full bg-status-warning-bg px-2 py-0.5 text-[10px] font-semibold text-status-warning">{t('common.demo')}</span>}</div>
+          <StatusBadge status={report.status} />
+          <button type="button" onClick={() => onViewReport(report.id)} className="citizen-report-open" aria-label={`${t('common.viewDetails')} · #${report.id}`}><ArrowRight className="h-4 w-4" aria-hidden="true" /></button>
+        </article>)}</div>}
+        </section>
+        <div className="citizen-dashboard-side-column">
+          <Card as="section" id="citizen-rewards" className="citizen-plant-card" padding="p-5 sm:p-6">
         <div className="flex items-start justify-between gap-3">
           <div><p className="citizen-card-kicker"><Award className="h-4 w-4" aria-hidden="true" />{t('citizen.growthAndRewards')}</p><h2 className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.yourPlant')}</h2></div>
           {reward && <span className="rounded-full border border-border-subtle bg-surface-muted px-3 py-1 text-xs font-semibold text-charcoal-700">{t(`rewards.stages.${reward.stage}`, t(`rewards.stages.seed`))}</span>}
@@ -134,19 +145,8 @@ export default function CitizenDashboardPage({ user, onSelectNav, onViewReport }
             {reward.achievements.map((achievement) => <li key={achievement.key} className={achievement.unlocked ? 'is-unlocked' : ''}><span className="citizen-achievement-dot" aria-hidden="true" /><span className="min-w-0 flex-1"><b>{t(`rewards.achievements.${achievement.key}`, achievement.key)}</b><small>{achievement.progress}/{achievement.threshold}</small></span><span className="text-[11px] font-semibold">{achievement.unlocked ? t('citizen.earned') : t('citizen.inProgress')}</span></li>)}
           </ul>
         </>}
-      </Card>
-
-      <section className="citizen-recent-card" aria-labelledby="citizen-recent-title">
-        <div className="mb-3 flex items-end justify-between gap-3"><div><p className="citizen-card-kicker"><ClipboardList className="h-4 w-4" aria-hidden="true" />{t('citizen.yourReports')}</p><h2 id="citizen-recent-title" className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.recentReports')}</h2></div><button type="button" onClick={() => onSelectNav('my-reports')} className="min-h-10 shrink-0 rounded-control px-3 text-sm font-semibold text-action-primary hover:bg-surface-muted">{t('citizen.viewAll')}<span aria-hidden="true"> →</span></button></div>
-        {reportsLoading ? <CardSkeleton count={2} className="grid gap-3" /> : reportsError ? <ErrorState title={t('citizen.reportsUnavailable')} message={t('citizen.dashboardLoadError')} onRetry={() => loadReports()} retryLabel={t('common.tryAgain')} /> : summary.recent.length === 0 ? <EmptyState title={t('citizen.noReportsTitle')} description={t('citizen.noReportsHint')} action={<Button variant="primary" onClick={() => onSelectNav('report')}>{t('landing.reportWaste')}</Button>} /> : <div className="citizen-recent-list">{summary.recent.map((report) => <article key={report.id} className="citizen-report-row">
-          <span className="citizen-report-index">#{report.id}</span>
-          <div className="min-w-0 flex-1"><h3 className="truncate text-sm font-semibold text-charcoal-900">{report.issueCategory ? t(`issueCategories.${report.issueCategory}`, report.issueCategory) : t(`categories.${report.category}`, report.category)}</h3><p className="mt-1 text-xs text-charcoal-500">{formatDate(report.createdAt, i18n.language)} · {report.latitude !== null && report.latitude !== undefined && report.longitude !== null && report.longitude !== undefined && report.latitude !== '' && report.longitude !== '' && Number.isFinite(Number(report.latitude)) && Number.isFinite(Number(report.longitude)) ? `${Number(report.latitude).toFixed(4)}, ${Number(report.longitude).toFixed(4)}` : t('citizen.locationUnavailable')}</p>{report.isDemo && <span className="mt-1 inline-block rounded-full bg-status-warning-bg px-2 py-0.5 text-[10px] font-semibold text-status-warning">{t('common.demo')}</span>}</div>
-          <StatusBadge status={report.status} />
-          <button type="button" onClick={() => onViewReport(report.id)} className="citizen-report-open" aria-label={`${t('common.viewDetails')} · #${report.id}`}><ArrowRight className="h-4 w-4" aria-hidden="true" /></button>
-        </article>)}</div>}
-      </section>
-
-      <aside className="citizen-quick-actions" aria-label={t('citizen.quickActions')}>
+          </Card>
+          <aside className="citizen-quick-actions" aria-label={t('citizen.quickActions')}>
         <div className="mb-3"><p className="citizen-card-kicker"><Building2 className="h-4 w-4" aria-hidden="true" />{t('citizen.communityTools')}</p><h2 className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.quickActions')}</h2></div>
         <div className="grid gap-2">
           <DashboardAction icon={FilePlus2} title={t('landing.reportWaste')} detail={t('citizen.startReportHint')} accent onClick={() => onSelectNav('report')} />
@@ -155,7 +155,9 @@ export default function CitizenDashboardPage({ user, onSelectNav, onViewReport }
           <DashboardAction icon={Award} title={t('citizen.growthAndRewards')} detail={t('citizen.rewardProgressHint')} onClick={showRewards} />
           <DashboardAction icon={Sprout} title={t('citizen.cleanGrow')} detail={t('citizen.companionDiscovery')} accent onClick={() => onSelectNav('companion')} />
         </div>
-      </aside>
+          </aside>
+        </div>
+      </div>
     </div>
   </section>;
 }

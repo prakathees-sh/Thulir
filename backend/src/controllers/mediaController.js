@@ -3,6 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { get } from '@vercel/blob';
 import { getDatabase } from '../db/index.js';
 import { AppError } from '../middleware/errorHandler.js';
+import { selectOne } from '../db/query.js';
 
 const isPrivateBlobUrl = (value) => {
   try {
@@ -19,7 +20,7 @@ export const servePrivateMedia = async (req, res, next) => {
     if (!isPrivateBlobUrl(url)) throw new AppError('Media not found.', 404, 'NOT_FOUND');
 
     const db = getDatabase();
-    const access = db.prepare(
+    const access = await selectOne(db,
       `SELECT r.id
        FROM waste_reports r
        LEFT JOIN report_assignments a ON a.report_id = r.id
@@ -39,11 +40,14 @@ export const servePrivateMedia = async (req, res, next) => {
            )
          )
        LIMIT 1`
-    ).get(url, url, url, url, req.user.role, req.user.id, req.user.id,
-      req.user.organizationId || -1, req.user.organizationId || -1);
+    , [url, url, url, url, req.user.role, req.user.id, req.user.id,
+      req.user.organizationId || -1, req.user.organizationId || -1]);
     if (!access) throw new AppError('Media not found.', 404, 'NOT_FOUND');
 
-    const blob = await get(url, { access: 'private' });
+    // Tests may install a request-local adapter on the Express app. Production
+    // continues to use the Vercel private Blob SDK by default.
+    const blobReader = req.app.get('privateBlobReader') || get;
+    const blob = await blobReader(url, { access: 'private' });
     if (!blob || blob.statusCode !== 200) throw new AppError('Media not found.', 404, 'NOT_FOUND');
     res.status(200);
     res.set({

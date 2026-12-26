@@ -1,8 +1,8 @@
 import { env } from '../config/env.js';
-import { checkDatabaseHealth } from '../db/index.js';
+import { checkDatabaseHealth, checkPostgresDatabaseHealth } from '../db/index.js';
 
-export const getHealth = (_req, res) => {
-  const database = checkDatabaseHealth();
+export const getHealth = async (_req, res) => {
+  const database = await (process.env.DATABASE_URL ? checkPostgresDatabaseHealth() : checkDatabaseHealth());
   const isHealthy = database.status === 'connected';
 
   res.status(isHealthy ? 200 : 503).json({

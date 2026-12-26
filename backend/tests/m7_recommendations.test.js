@@ -14,15 +14,15 @@ const db = { prepare: () => ({ all: () => organizations }) };
 const report = { category: 'Plastic Waste', latitude: 28.61, longitude: 77.21 };
 
 describe('organization recommendations', () => {
-  it('prioritizes a containing jurisdiction over a closer municipal office', () => {
-    const result = recommendForReport(db, report);
+  it('prioritizes a containing jurisdiction over a closer municipal office', async () => {
+    const result = await recommendForReport(db, report);
     assert.equal(result.municipality.id, 1);
     assert.equal(result.municipality.boundaryMatch, true);
     assert.equal(result.municipality.approximate, false);
   });
 
-  it('filters NGOs by category, availability and service area, then sorts by distance', () => {
-    const result = recommendForReport(db, report);
+  it('filters NGOs by category, availability and service area, then sorts by distance', async () => {
+    const result = await recommendForReport(db, report);
     assert.deepEqual(result.ngos.map((org) => org.id), [3]);
     assert.ok(result.ngos[0].distanceKm >= 0);
   });
@@ -31,8 +31,8 @@ describe('organization recommendations', () => {
     assert.equal(distanceKm({ latitude: 1, longitude: 2 }, { latitude: 1, longitude: 2 }), 0);
   });
 
-  it('prioritizes an explicit district jurisdiction over a closer distance-only match', () => {
-    const result = recommendForReport(db, { ...report, district:'Karur', latitude:35, longitude:35 }, 25);
+  it('prioritizes an explicit district jurisdiction over a closer distance-only match', async () => {
+    const result = await recommendForReport(db, { ...report, district:'Karur', latitude:35, longitude:35 }, 25);
     assert.equal(result.municipality.id, 6);
     assert.equal(result.municipality.districtMatch, true);
   });
