@@ -18,6 +18,7 @@ import {
 } from '../../config/navigation.js';
 import { fetchAdminDashboard, fetchAdminPendingRewardReviews, reviewAdminRewardEvent } from '../../services/api.js';
 import dashboardForest from '../../assets/hero-forest.webp';
+import { DEMO_ADMIN_DASHBOARD, DEMO_PENDING_REWARDS } from '../../services/demoData.js';
 
 const formatDate = (isoString) => {
   if (!isoString) return '—';
@@ -36,7 +37,7 @@ const AVAILABILITY_CLASSES = {
   high_load: 'bg-red-50 text-red-800 ring-red-200',
 };
 
-export default function AdminDashboardPage({ user, onOpenReport, onSelectNav }) {
+export default function AdminDashboardPage({ user, onOpenReport, onSelectNav, demoMode = false }) {
   const { t } = useTranslation();
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -60,20 +61,28 @@ export default function AdminDashboardPage({ user, onOpenReport, onSelectNav }) 
   }, [t]);
 
   useEffect(() => {
+    if (demoMode) {
+      setData(DEMO_ADMIN_DASHBOARD);
+      setPendingRewards(DEMO_PENDING_REWARDS);
+      setIsLoading(false);
+      return undefined;
+    }
     const controller = new AbortController();
     loadDashboard(controller.signal);
     return () => controller.abort();
-  }, [loadDashboard]);
+  }, [loadDashboard, demoMode]);
 
   useEffect(() => {
+    if (demoMode) return undefined;
     const controller = new AbortController();
     fetchAdminPendingRewardReviews(controller.signal)
       .then((result) => setPendingRewards(result.events || []))
       .catch((err) => { if (err.name !== 'AbortError') setRewardError(err.message || t('admin.rewardReviewLoadError')); });
     return () => controller.abort();
-  }, [t]);
+  }, [t, demoMode]);
 
   const reviewReward = async (eventId, action) => {
+    if (demoMode) return;
     setRewardError('');
     try {
       await reviewAdminRewardEvent(eventId, action, rewardNote.trim());
@@ -166,13 +175,13 @@ export default function AdminDashboardPage({ user, onOpenReport, onSelectNav }) 
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
+          {!demoMode && <button
             type="button"
             onClick={() => onSelectNav('admin-analytics')}
             className="rounded-md border border-border-default bg-white px-3.5 py-2 text-sm font-medium text-charcoal-700 transition-colors hover:border-brand-700 hover:text-brand-700"
           >
             {t('admin.viewAnalytics')}
-          </button>
+          </button>}
           <button
             type="button"
             onClick={() => onSelectNav('admin-map')}
@@ -231,15 +240,16 @@ export default function AdminDashboardPage({ user, onOpenReport, onSelectNav }) 
       <section className="admin-rewards-card rounded-card border border-border-subtle bg-white p-5 shadow-card">
         <h3 className="text-sm font-semibold text-charcoal-900">{t('admin.pendingRewardReviews')}</h3>
         <p className="mt-1 text-xs text-charcoal-500">{t('admin.cameraRewardReviewHint')}</p>
+        {demoMode && <span className="mb-3 inline-flex rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">Demo Mode · local sample data</span>}
         {rewardError && <p role="alert" className="mt-3 text-xs text-red-700">{rewardError}</p>}
-        <label className="mt-3 block text-xs text-charcoal-600">
+        {!demoMode && <label className="mt-3 block text-xs text-charcoal-600">
           {t('admin.rewardReviewNote')}
           <textarea value={rewardNote} onChange={(event) => setRewardNote(event.target.value)} rows={2} className="mt-1 block w-full rounded-md border border-border-default p-2 text-sm" />
-        </label>
+        </label>}
         {pendingRewards.length === 0 ? <p className="py-4 text-sm text-charcoal-500">{t('admin.noPendingRewardReviews')}</p> : <div className="mt-3 divide-y divide-border-subtle">
           {pendingRewards.map((event) => <div key={event.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
             <div><p className="text-sm font-medium text-charcoal-900">{event.category} · {event.source.replaceAll('_', ' ')}</p><p className="text-xs text-charcoal-500">{formatDate(event.created_at)} · {event.report_id ? `Report #${event.report_id}` : t('admin.cameraEstimateNoReport')}</p></div>
-            <div className="flex gap-2"><button type="button" disabled={rewardNote.trim().length < 10} onClick={() => reviewReward(event.id, 'confirm')} className="rounded-md bg-brand-700 px-3 py-2 text-xs font-medium text-white disabled:opacity-50">{t('admin.confirmReward')}</button><button type="button" disabled={rewardNote.trim().length < 5} onClick={() => reviewReward(event.id, 'reject')} className="rounded-md border border-border-default px-3 py-2 text-xs font-medium text-charcoal-700 disabled:opacity-50">{t('admin.rejectReward')}</button></div>
+            {!demoMode && <div className="flex gap-2"><button type="button" disabled={rewardNote.trim().length < 10} onClick={() => reviewReward(event.id, 'confirm')} className="rounded-md bg-brand-700 px-3 py-2 text-xs font-medium text-white disabled:opacity-50">{t('admin.confirmReward')}</button><button type="button" disabled={rewardNote.trim().length < 5} onClick={() => reviewReward(event.id, 'reject')} className="rounded-md border border-border-default px-3 py-2 text-xs font-medium text-charcoal-700 disabled:opacity-50">{t('admin.rejectReward')}</button></div>}
           </div>)}
         </div>}
       </section>

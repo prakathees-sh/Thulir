@@ -33,6 +33,7 @@ export default function OperationsLayout({
   onBackToPublic,
   onSignOut,
   serviceStatus,
+  demoMode = false,
   children,
 }) {
   const { t } = useTranslation();
@@ -84,6 +85,7 @@ export default function OperationsLayout({
         </header>
 
         <main className="mx-auto w-full max-w-7xl flex-1 px-5 py-8 sm:px-8 sm:py-10 animate-fade-in">
+          {demoMode && <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900" role="status">Demo Mode · fictional workspace using local sample data only</div>}
           {children}
         </main>
       </div>

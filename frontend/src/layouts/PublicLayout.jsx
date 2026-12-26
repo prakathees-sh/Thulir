@@ -32,6 +32,7 @@ export default function PublicLayout({
   onOpenWorkspace,
   onSignOut,
   serviceStatus,
+  demoMode = false,
   children,
 }) {
   const { t } = useTranslation();
@@ -298,6 +299,7 @@ export default function PublicLayout({
 
       <main className={`flex-1 ${['login', 'register', 'admin'].includes(activeId) ? 'public-auth-main' : ''}`}>
         {['login', 'register', 'admin'].includes(activeId) && <NatureBackground variant="auth" />}
+        {demoMode && <div className="mx-auto mt-4 max-w-7xl rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 sm:mx-8" role="status">Demo Mode · fictional workspace using local sample data only</div>}
         <div className={['login', 'register', 'admin'].includes(activeId) ? 'public-auth-content' : ''}>{children}</div>
       </main>
 

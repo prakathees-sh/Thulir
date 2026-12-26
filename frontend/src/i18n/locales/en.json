@@ -255,6 +255,7 @@
     "progressToNext": "{{count}} events to next stage",
     "plantProgress": "Plant growth progress",
     "achievements": "Achievements",
+    "viewAchievements": "View achievements",
     "earned": "Earned",
     "inProgress": "In progress",
     "locationUnavailable": "Location not provided",

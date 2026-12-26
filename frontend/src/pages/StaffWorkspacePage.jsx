@@ -25,6 +25,7 @@ const AdminAccountsPage = lazy(() => import('./admin/AdminAccountsPage.jsx'));
 export default function StaffWorkspacePage({
   activeItem,
   user,
+  demoMode = false,
   onSelectNav,
   selectedAdminReportId,
   onOpenAdminReport,
@@ -34,6 +35,10 @@ export default function StaffWorkspacePage({
   onCloseCollectorTask,
 }) {
   const { t } = useTranslation();
+
+  if (demoMode && user.role === 'admin') {
+    return <AdminDashboardPage user={user} onOpenReport={() => {}} onSelectNav={() => {}} demoMode />;
+  }
 
   if (activeItem.isAccount) {
     return (
@@ -86,6 +91,7 @@ export default function StaffWorkspacePage({
           user={user}
           onOpenReport={onOpenAdminReport}
           onSelectNav={onSelectNav}
+          demoMode={demoMode}
         />
       );
     }

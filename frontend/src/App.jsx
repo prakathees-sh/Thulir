@@ -61,7 +61,9 @@ export default function App() {
   void natureBackgroundForLoad;
   const initialRoute = parseHashRoute();
 
-  const [user, setUser] = useState(null);
+  const [user, setUser] = useState(() => {
+    try { return JSON.parse(window.localStorage.getItem('thulir-demo-session') || 'null'); } catch { return null; }
+  });
   const [authResolved, setAuthResolved] = useState(false);
   const [entranceSeen, setEntranceSeen] = useState(() => readEntranceSeen());
   const [viewMode, setViewMode] = useState('public'); // 'public' | 'operations'
@@ -80,6 +82,7 @@ export default function App() {
   const authAbortRef = useRef(null);
 
   const navigatePublic = useCallback((page, reportId = null) => {
+    if (user?.isDemo) { page = 'home'; reportId = null; }
     setViewMode('public');
     setPublicPage(page);
     setSelectedReportId(reportId);
@@ -88,13 +91,14 @@ export default function App() {
       window.location.hash = nextHash;
     }
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, []);
+  }, [user]);
 
   useEffect(() => {
     const onHashChange = () => {
       const next = parseHashRoute();
-      setPublicPage(next.page);
-      setSelectedReportId(next.reportId);
+      const demo = (() => { try { return JSON.parse(window.localStorage.getItem('thulir-demo-session') || 'null'); } catch { return null; } })();
+      setPublicPage(demo?.isDemo ? 'home' : next.page);
+      setSelectedReportId(demo?.isDemo ? null : next.reportId);
       setViewMode('public');
     };
     window.addEventListener('hashchange', onHashChange);
@@ -102,6 +106,7 @@ export default function App() {
   }, []);
 
   const runHealthCheck = useCallback(async () => {
+    if (user?.isDemo || window.localStorage.getItem('thulir-demo-session')) { setServiceStatus('offline'); return; }
     if (healthAbortRef.current) {
       healthAbortRef.current.abort();
     }
@@ -116,9 +121,20 @@ export default function App() {
       if (error.name === 'AbortError') return;
       setServiceStatus('offline');
     }
-  }, []);
+  }, [user]);
 
   const restoreSession = useCallback(async () => {
+    try {
+      const demoUser = JSON.parse(window.localStorage.getItem('thulir-demo-session') || 'null');
+      if (demoUser?.isDemo) {
+        setUser(demoUser);
+        setOpsNavId(getDefaultOpsNavId(demoUser.role));
+        setViewMode(demoUser.role === 'admin' ? 'operations' : 'public');
+        setPublicPage('home');
+        setAuthResolved(true);
+        return;
+      }
+    } catch { window.localStorage.removeItem('thulir-demo-session'); }
     if (authAbortRef.current) {
       authAbortRef.current.abort();
     }
@@ -128,6 +144,7 @@ export default function App() {
 
     try {
       const data = await fetchCurrentUser(controller.signal);
+      if (window.localStorage.getItem('thulir-demo-session')) return;
       if (data?.user) {
         setUser(data.user);
         setOpsNavId(getDefaultOpsNavId(data.user.role));
@@ -173,8 +190,10 @@ export default function App() {
   };
 
   const handleSignOut = async () => {
+    const wasDemo = user?.isDemo;
+    if (wasDemo) window.localStorage.removeItem('thulir-demo-session');
     try {
-      await logoutUser();
+      if (!wasDemo) await logoutUser();
     } catch {
       // Clear local session state even if network call fails
     } finally {
@@ -219,11 +238,13 @@ export default function App() {
           handleSignOut();
         }}
         serviceStatus={serviceStatus}
+        demoMode={Boolean(user.isDemo)}
       >
         <Suspense fallback={<section className="space-y-5" aria-busy="true"><CardSkeleton count={4} className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4" /><CardSkeleton count={2} className="grid grid-cols-1 gap-5 lg:grid-cols-2" /></section>}>
         <StaffWorkspacePage
           activeItem={activeOpsItem}
           user={user}
+          demoMode={Boolean(user.isDemo)}
           onSelectNav={(id) => {
             setSelectedAdminReportId(null);
             setSelectedCollectorTaskId(null);
@@ -331,7 +352,7 @@ export default function App() {
     }
 
     if (publicPage === 'home') {
-      if (user?.role === 'citizen') return <Suspense fallback={<section className="mx-auto max-w-7xl px-4 py-8"><CardSkeleton count={5} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" /></section>}><CitizenDashboardPage user={user} onSelectNav={(id) => navigatePublic(id)} onViewReport={(id) => navigatePublic('report-details', id)} /></Suspense>;
+      if (user?.role === 'citizen') return <Suspense fallback={<section className="mx-auto max-w-7xl px-4 py-8"><CardSkeleton count={5} className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" /></section>}><CitizenDashboardPage user={user} demoMode={Boolean(user.isDemo)} onSelectNav={(id) => navigatePublic(id)} onViewReport={(id) => navigatePublic('report-details', id)} /></Suspense>;
       return <HomePage onSelectNav={(id) => navigatePublic(id)} />;
     }
 
@@ -357,6 +378,7 @@ export default function App() {
       onOpenWorkspace={handleOpenWorkspace}
       onSignOut={handleSignOut}
       serviceStatus={serviceStatus}
+      demoMode={Boolean(user?.isDemo)}
     >
       <Suspense fallback={<section className="mx-auto min-h-[50vh] max-w-6xl px-6 py-12 sm:px-8" aria-busy="true"><CardSkeleton count={3} className="grid grid-cols-1 gap-5 md:grid-cols-3" /></section>}>
         {renderPublicContent()}

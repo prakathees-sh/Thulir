@@ -9,6 +9,12 @@ import { useToast } from '../components/ui/Toast.jsx';
 import { loginUser } from '../services/api.js';
 import { validateLoginFields } from '../services/authValidation.js';
 
+const DEMO_PASSWORD = 'ThulirDemo123';
+const DEMO_USERS = {
+  'citizen@demo.thulir': { id: 'demo-citizen', email: 'citizen@demo.thulir', fullName: 'Ananya Kumar', role: 'citizen', isDemo: true },
+  'admin@demo.thulir': { id: 'demo-admin', email: 'admin@demo.thulir', fullName: 'Thulir Demo Admin', role: 'admin', isDemo: true },
+};
+
 export default function LoginPage({ onSuccess, onGoToRegister, onBackHome }) {
   const { t } = useTranslation();
   const { addToast } = useToast();
@@ -36,6 +42,19 @@ export default function LoginPage({ onSuccess, onGoToRegister, onBackHome }) {
 
     setIsSubmitting(true);
     try {
+      const demoUser = DEMO_USERS[email.trim().toLowerCase()];
+      if (demoUser && password === DEMO_PASSWORD) {
+        window.localStorage.setItem('thulir-demo-session', JSON.stringify(demoUser));
+        const msg = t('auth.signInSuccess', { name: demoUser.fullName });
+        setStatusMessage({ type: 'success', text: msg });
+        addToast(msg, 'success');
+        onSuccess(demoUser);
+        return;
+      }
+      if (email.trim().toLowerCase().endsWith('@demo.thulir')) {
+        throw new Error('The demo email or password is not valid. Use the credentials shown for the demo account.');
+      }
+
       const data = await loginUser({
         email: email.trim(),
         password,
@@ -140,6 +159,13 @@ export default function LoginPage({ onSuccess, onGoToRegister, onBackHome }) {
             {isSubmitting ? t('auth.signingIn') : t('auth.loginTitle')}
           </Button>
         </form>
+
+        <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs text-amber-950">
+          <p className="font-semibold">Demo Mode credentials</p>
+          <p className="mt-1">Citizen: <span className="font-mono">citizen@demo.thulir</span></p>
+          <p>Admin: <span className="font-mono">admin@demo.thulir</span></p>
+          <p className="mt-1">Password for both: <span className="font-mono">ThulirDemo123</span></p>
+        </div>
 
         <div className="mt-7 space-y-2 border-t border-border-subtle pt-5 text-sm text-charcoal-500">
           <p>

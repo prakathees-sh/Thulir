@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, Award, Building2, ClipboardList, FilePlus2, Leaf, Sprout } from 'lucide-react';
+import { ArrowRight, Award, Building2, CheckCircle2, ClipboardList, Clock3, FilePlus2, FileText, Leaf, Sprout } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import NatureBackground from '../components/backgrounds/NatureBackground.jsx';
 import { StatusBadge } from '../components/ui/Badge.jsx';
@@ -10,6 +10,7 @@ import ErrorState from '../components/ui/ErrorState.jsx';
 import { CardSkeleton } from '../components/ui/Skeleton.jsx';
 import { fetchMyReports, fetchMyRewards } from '../services/api.js';
 import { getRewardPresentation, summarizeCitizenReports } from '../services/citizenDashboardModel.js';
+import { DEMO_CITIZEN_REPORTS, DEMO_CITIZEN_REWARDS } from '../services/demoData.js';
 
 function formatDate(value, locale) {
   if (!value) return '—';
@@ -42,7 +43,7 @@ function DashboardAction({ icon: Icon, title, detail, onClick, accent = false })
   </button>;
 }
 
-export default function CitizenDashboardPage({ user, onSelectNav, onViewReport }) {
+export default function CitizenDashboardPage({ user, onSelectNav, onViewReport, demoMode = false }) {
   const { t, i18n } = useTranslation();
   const [reports, setReports] = useState([]);
   const [reportsLoading, setReportsLoading] = useState(true);
@@ -77,11 +78,18 @@ export default function CitizenDashboardPage({ user, onSelectNav, onViewReport }
   }, [t]);
 
   useEffect(() => {
+    if (demoMode) {
+      setReports(DEMO_CITIZEN_REPORTS);
+      setRewardData({ mode: 'server_confirmed', plant: { index: 2, stage: 'sapling', progress: 0.6, nextThreshold: 5, eventsToNext: 2 }, summary: DEMO_CITIZEN_REWARDS, achievements: DEMO_CITIZEN_REWARDS.achievements });
+      setReportsLoading(false);
+      setRewardsLoading(false);
+      return undefined;
+    }
     const controller = new AbortController();
     loadReports(controller.signal);
     loadRewards(controller.signal);
     return () => controller.abort();
-  }, [user?.id, loadReports, loadRewards]);
+  }, [user?.id, loadReports, loadRewards, demoMode]);
 
   const summary = useMemo(() => summarizeCitizenReports(reports), [reports]);
   const reward = useMemo(() => getRewardPresentation(rewardData), [rewardData]);
@@ -95,8 +103,8 @@ export default function CitizenDashboardPage({ user, onSelectNav, onViewReport }
         <h1 id="citizen-dashboard-title">{t('citizen.welcome', { name: user?.fullName || t('roles.citizen') })}</h1>
         <p>{t('citizen.dashboardIntro')}</p>
         <div className="mt-6 flex flex-wrap gap-3">
-          <Button variant="primary" size="lg" className="citizen-report-action" onClick={() => onSelectNav('report')}><FilePlus2 className="h-4 w-4" aria-hidden="true" />{t('landing.reportWaste')}</Button>
-          <Button variant="glass" size="lg" onClick={() => onSelectNav('my-reports')}>{t('citizen.trackReports')}</Button>
+          {!demoMode && <><Button variant="primary" size="lg" className="citizen-report-action" onClick={() => onSelectNav('report')}><FilePlus2 className="h-4 w-4" aria-hidden="true" />{t('landing.reportWaste')}</Button>
+          <Button variant="glass" size="lg" onClick={() => onSelectNav('my-reports')}>{t('citizen.trackReports')}</Button></>}
         </div>
       </div>
       <div className="citizen-dashboard-hero-mark" aria-hidden="true"><Sprout className="h-20 w-20" strokeWidth={1.1} /></div>
@@ -105,9 +113,9 @@ export default function CitizenDashboardPage({ user, onSelectNav, onViewReport }
     <div className="citizen-dashboard-bento mt-5">
       <section className="citizen-stats-grid" aria-label={t('citizen.yourReports')}>
         {reportsLoading ? <CardSkeleton count={3} className="grid grid-cols-1 gap-3 sm:grid-cols-3" /> : reportsError ? <ErrorState title={t('citizen.reportsUnavailable')} message={t('citizen.dashboardLoadError')} onRetry={() => loadReports()} retryLabel={t('common.tryAgain')} className="sm:col-span-3" /> : <>
-          <Card className="citizen-stat-card" padding="p-4"><p>{t('citizen.reportsSubmitted')}</p><strong>{summary.total}</strong><span>{t('citizen.allTime')}</span></Card>
-          <Card className="citizen-stat-card" padding="p-4"><p>{t('citizen.awaitingResolution')}</p><strong>{summary.awaitingResolution}</strong><span>{t('citizen.activeReportHint')}</span></Card>
-          <Card className="citizen-stat-card" padding="p-4"><p>{t('status.resolved')}</p><strong>{summary.resolved}</strong><span>{t('citizen.adminConfirmed')}</span></Card>
+          <Card className="citizen-stat-card" padding="p-4"><div className="citizen-stat-heading"><span className="citizen-stat-icon"><FileText aria-hidden="true" /></span><p>{t('citizen.reportsSubmitted')}</p></div><strong>{summary.total}</strong><span>{t('citizen.allTime')}</span></Card>
+          <Card className="citizen-stat-card" padding="p-4"><div className="citizen-stat-heading"><span className="citizen-stat-icon"><Clock3 aria-hidden="true" /></span><p>{t('citizen.awaitingResolution')}</p></div><strong>{summary.awaitingResolution}</strong><span>{t('citizen.activeReportHint')}</span></Card>
+          <Card className="citizen-stat-card" padding="p-4"><div className="citizen-stat-heading"><span className="citizen-stat-icon"><CheckCircle2 aria-hidden="true" /></span><p>{t('status.resolved')}</p></div><strong>{summary.resolved}</strong><span>{t('citizen.adminConfirmed')}</span></Card>
         </>}
       </section>
 
@@ -116,48 +124,51 @@ export default function CitizenDashboardPage({ user, onSelectNav, onViewReport }
         <div className="mb-3 flex items-end justify-between gap-3"><div><p className="citizen-card-kicker"><ClipboardList className="h-4 w-4" aria-hidden="true" />{t('citizen.yourReports')}</p><h2 id="citizen-recent-title" className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.recentReports')}</h2></div><button type="button" onClick={() => onSelectNav('my-reports')} className="min-h-10 shrink-0 rounded-control px-3 text-sm font-semibold text-action-primary hover:bg-surface-muted">{t('citizen.viewAll')}<span aria-hidden="true"> →</span></button></div>
         {reportsLoading ? <CardSkeleton count={2} className="grid gap-3" /> : reportsError ? <ErrorState title={t('citizen.reportsUnavailable')} message={t('citizen.dashboardLoadError')} onRetry={() => loadReports()} retryLabel={t('common.tryAgain')} /> : summary.recent.length === 0 ? <EmptyState title={t('citizen.noReportsTitle')} description={t('citizen.noReportsHint')} action={<Button variant="primary" onClick={() => onSelectNav('report')}>{t('landing.reportWaste')}</Button>} /> : <div className="citizen-recent-list">{summary.recent.map((report) => <article key={report.id} className="citizen-report-row">
           <span className="citizen-report-index">#{report.id}</span>
-          <div className="min-w-0 flex-1"><h3 className="truncate text-sm font-semibold text-charcoal-900">{report.issueCategory ? t(`issueCategories.${report.issueCategory}`, report.issueCategory) : t(`categories.${report.category}`, report.category)}</h3><p className="mt-1 text-xs text-charcoal-500">{formatDate(report.createdAt, i18n.language)} · {report.latitude !== null && report.latitude !== undefined && report.longitude !== null && report.longitude !== undefined && report.latitude !== '' && report.longitude !== '' && Number.isFinite(Number(report.latitude)) && Number.isFinite(Number(report.longitude)) ? `${Number(report.latitude).toFixed(4)}, ${Number(report.longitude).toFixed(4)}` : t('citizen.locationUnavailable')}</p>{report.isDemo && <span className="mt-1 inline-block rounded-full bg-status-warning-bg px-2 py-0.5 text-[10px] font-semibold text-status-warning">{t('common.demo')}</span>}</div>
+          <div className="citizen-report-main min-w-0"><h3 className="truncate text-sm font-semibold text-charcoal-900">{report.issueCategory ? t(`issueCategories.${report.issueCategory}`, report.issueCategory) : t(`categories.${report.category}`, report.category)}</h3><p className="mt-1 text-xs text-charcoal-500">{formatDate(report.createdAt, i18n.language)} · {report.latitude !== null && report.latitude !== undefined && report.longitude !== null && report.longitude !== undefined && report.latitude !== '' && report.longitude !== '' && Number.isFinite(Number(report.latitude)) && Number.isFinite(Number(report.longitude)) ? `${Number(report.latitude).toFixed(4)}, ${Number(report.longitude).toFixed(4)}` : t('citizen.locationUnavailable')}</p>{report.isDemo && <span className="mt-1 inline-block rounded-full bg-status-warning-bg px-2 py-0.5 text-[10px] font-semibold text-status-warning">{t('common.demo')}</span>}</div>
           <StatusBadge status={report.status} />
           <button type="button" onClick={() => onViewReport(report.id)} className="citizen-report-open" aria-label={`${t('common.viewDetails')} · #${report.id}`}><ArrowRight className="h-4 w-4" aria-hidden="true" /></button>
         </article>)}</div>}
         </section>
-        <div className="citizen-dashboard-side-column">
-          <Card as="section" id="citizen-rewards" className="citizen-plant-card" padding="p-5 sm:p-6">
-        <div className="flex items-start justify-between gap-3">
-          <div><p className="citizen-card-kicker"><Award className="h-4 w-4" aria-hidden="true" />{t('citizen.growthAndRewards')}</p><h2 className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.yourPlant')}</h2></div>
-          {reward && <span className="rounded-full border border-border-subtle bg-surface-muted px-3 py-1 text-xs font-semibold text-charcoal-700">{t(`rewards.stages.${reward.stage}`, t(`rewards.stages.seed`))}</span>}
-        </div>
-        {rewardsLoading ? <div className="mt-4 grid grid-cols-[8rem_1fr] items-center gap-4"><div className="h-28 rounded-card bg-surface-muted animate-pulse" /><div className="space-y-3"><div className="h-4 w-3/4 rounded bg-surface-muted animate-pulse" /><div className="h-3 w-full rounded bg-surface-muted animate-pulse" /></div></div> : rewardsError || !reward ? <ErrorState title={t('citizen.rewardsUnavailable')} message={rewardsError || t('citizen.rewardsUnavailableHint')} onRetry={() => loadRewards()} retryLabel={t('common.tryAgain')} className="mt-4" /> : <>
-          <div className="citizen-plant-summary mt-3">
-            <div className="citizen-plant-visual"><PlantIllustration stageIndex={reward.stageIndex} /></div>
-            <div className="min-w-0 flex-1">
-              <p className="text-sm text-charcoal-500">{t('citizen.confirmedPoints')}</p>
-              <p className="citizen-points-value">{Number(reward.confirmedPoints).toLocaleString(i18n.language)}</p>
-              <p className="mt-1 text-xs text-charcoal-500">{t('citizen.confirmedEvents', { count: reward.confirmedEvents })} · {t('citizen.activeRewardDays', { count: reward.activeDays })}</p>
-              {reward.pendingRewards > 0 && <p className="mt-2 text-xs font-semibold text-status-warning">{t('citizen.pendingRewards', { count: reward.pendingRewards })}</p>}
+        <Card as="section" id="citizen-rewards" className="citizen-plant-card" padding="p-5 sm:p-6">
+          <div className="citizen-plant-heading">
+            <div><p className="citizen-card-kicker"><Award className="h-4 w-4" aria-hidden="true" />{t('citizen.growthAndRewards')}</p><h2 className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.yourPlant')}</h2></div>
+            {reward && <span className="citizen-stage-badge"><Sprout className="h-3.5 w-3.5" aria-hidden="true" />{t(`rewards.stages.${reward.stage}`, t('rewards.stages.seed'))}</span>}
+          </div>
+          {rewardsLoading ? <div className="citizen-plant-loading mt-4"><div className="citizen-plant-loading-art animate-pulse" /><div className="space-y-3"><div className="h-4 w-3/4 rounded bg-surface-muted animate-pulse" /><div className="h-3 w-full rounded bg-surface-muted animate-pulse" /></div></div> : rewardsError || !reward ? <ErrorState title={t('citizen.rewardsUnavailable')} message={rewardsError || t('citizen.rewardsUnavailableHint')} onRetry={() => loadRewards()} retryLabel={t('common.tryAgain')} className="mt-4" /> : <>
+            <div className="citizen-plant-summary mt-3">
+              <div className="citizen-plant-visual"><PlantIllustration stageIndex={reward.stageIndex} /></div>
+              <div className="citizen-plant-metrics">
+                <div><p className="citizen-plant-metric-label">{t('citizen.confirmedPoints')}</p><p className="citizen-points-value">{Number(reward.confirmedPoints).toLocaleString(i18n.language)}</p></div>
+                <p className="citizen-plant-activity">{t('citizen.confirmedEvents', { count: reward.confirmedEvents })} · {t('citizen.activeRewardDays', { count: reward.activeDays })}</p>
+                {reward.pendingRewards > 0 && <p className="citizen-plant-pending">{t('citizen.pendingRewards', { count: reward.pendingRewards })}</p>}
+              </div>
             </div>
-          </div>
-          <div className="mt-4">
-            <div className="mb-1.5 flex items-center justify-between gap-2 text-xs"><span className="font-semibold text-charcoal-800">{reward.nextThreshold === null ? t('citizen.finalGrowthStage') : t('citizen.progressToNext', { count: reward.eventsToNext })}</span><span className="tabular-nums text-charcoal-500">{reward.progress === null ? '—' : `${Math.round(reward.progress * 100)}%`}</span></div>
-            <div className="h-2 overflow-hidden rounded-full bg-surface-muted" role="progressbar" aria-label={t('citizen.plantProgress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={reward.progress === null ? 0 : Math.round(reward.progress * 100)}><div className="citizen-plant-progress h-full rounded-full" style={{ width: reward.progress === null ? '0%' : `${Math.round(reward.progress * 100)}%` }} /></div>
-          </div>
-          <ul className="citizen-achievement-list mt-4" aria-label={t('citizen.achievements')}>
-            {reward.achievements.map((achievement) => <li key={achievement.key} className={achievement.unlocked ? 'is-unlocked' : ''}><span className="citizen-achievement-dot" aria-hidden="true" /><span className="min-w-0 flex-1"><b>{t(`rewards.achievements.${achievement.key}`, achievement.key)}</b><small>{achievement.progress}/{achievement.threshold}</small></span><span className="text-[11px] font-semibold">{achievement.unlocked ? t('citizen.earned') : t('citizen.inProgress')}</span></li>)}
-          </ul>
-        </>}
-          </Card>
-          <aside className="citizen-quick-actions" aria-label={t('citizen.quickActions')}>
-        <div className="mb-3"><p className="citizen-card-kicker"><Building2 className="h-4 w-4" aria-hidden="true" />{t('citizen.communityTools')}</p><h2 className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.quickActions')}</h2></div>
-        <div className="grid gap-2">
+            <div className="citizen-plant-progress-block">
+              <div className="citizen-plant-progress-label"><span>{reward.nextThreshold === null ? t('citizen.finalGrowthStage') : t('citizen.progressToNext', { count: reward.eventsToNext })}</span><span className="tabular-nums">{reward.progress === null ? '—' : `${Math.round(reward.progress * 100)}%`}</span></div>
+              <div className="citizen-plant-progress-track" role="progressbar" aria-label={t('citizen.plantProgress')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={reward.progress === null ? 0 : Math.round(reward.progress * 100)}><div className="citizen-plant-progress h-full rounded-full" style={{ width: reward.progress === null ? '0%' : `${Math.round(reward.progress * 100)}%` }} /></div>
+            </div>
+            <details className="citizen-achievements-disclosure">
+              <summary><span>{t('citizen.viewAchievements')}</span><span className="citizen-achievements-count">{reward.achievements.filter((achievement) => achievement.unlocked).length}/{reward.achievements.length}</span></summary>
+              <ul className="citizen-achievement-list" aria-label={t('citizen.achievements')}>
+                {reward.achievements.map((achievement) => <li key={achievement.key} className={achievement.unlocked ? 'is-unlocked' : ''}><span className="citizen-achievement-dot" aria-hidden="true" /><span className="min-w-0 flex-1"><b>{t(`rewards.achievements.${achievement.key}`, achievement.key)}</b><small>{achievement.progress}/{achievement.threshold}</small></span><span className="text-[11px] font-semibold">{achievement.unlocked ? t('citizen.earned') : t('citizen.inProgress')}</span></li>)}
+              </ul>
+            </details>
+          </>}
+        </Card>
+      </div>
+
+      <aside className="citizen-quick-actions" aria-label={t('citizen.quickActions')}>
+        <div className="citizen-quick-actions-heading"><p className="citizen-card-kicker"><Building2 className="h-4 w-4" aria-hidden="true" />{t('citizen.communityTools')}</p><h2 className="mt-1 font-display text-xl font-semibold text-charcoal-900">{t('citizen.quickActions')}</h2></div>
+        <div className="citizen-quick-actions-grid">
+          {demoMode ? <p className="rounded-xl border border-border-subtle bg-white/70 p-4 text-sm text-charcoal-600">Sample dashboard data is local to this demo session. Report submission and account services are unavailable in Demo Mode.</p> : <>
           <DashboardAction icon={FilePlus2} title={t('landing.reportWaste')} detail={t('citizen.startReportHint')} accent onClick={() => onSelectNav('report')} />
           <DashboardAction icon={ClipboardList} title={t('citizen.trackReports')} detail={t('citizen.reviewStatusHint')} onClick={() => onSelectNav('my-reports')} />
           <DashboardAction icon={Building2} title={t('facilities.title')} detail={t('citizen.facilityDiscoveryHint')} onClick={() => onSelectNav('facilities')} />
           <DashboardAction icon={Award} title={t('citizen.growthAndRewards')} detail={t('citizen.rewardProgressHint')} onClick={showRewards} />
           <DashboardAction icon={Sprout} title={t('citizen.cleanGrow')} detail={t('citizen.companionDiscovery')} accent onClick={() => onSelectNav('companion')} />
+          </>}
         </div>
-          </aside>
-        </div>
-      </div>
+      </aside>
     </div>
   </section>;
 }
