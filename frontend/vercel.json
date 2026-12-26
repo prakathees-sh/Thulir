@@ -1,6 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "rewrites": [
+    { "source": "/api", "destination": "https://REPLACE_WITH_RENDER_SERVICE_HOST.onrender.com/api" },
+    { "source": "/api/:path*", "destination": "https://REPLACE_WITH_RENDER_SERVICE_HOST.onrender.com/api/:path*" },
+    { "source": "/ar", "destination": "https://REPLACE_WITH_COMPANION_PROJECT_HOST.vercel.app/" },
+    { "source": "/ar/:path*", "destination": "https://REPLACE_WITH_COMPANION_PROJECT_HOST.vercel.app/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

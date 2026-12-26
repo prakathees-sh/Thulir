@@ -1,0 +1,20 @@
+# Render Blueprint template. Replace the service name and set the secret values
+# in the Render dashboard after the PostgreSQL resource exists.
+services:
+  - type: web
+    name: thulir-backend-replace-me
+    runtime: node
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: BLOB_READ_WRITE_TOKEN
+        sync: false

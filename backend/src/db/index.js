@@ -23,6 +23,17 @@ let activeDatabase = null;
 
 export const initializePostgresDatabase = async (connectionString = env.databaseUrl, options = {}) => {
   if (!connectionString) throw new Error('DATABASE_URL is required for PostgreSQL initialization.');
+  let parsedConnectionString;
+  try {
+    parsedConnectionString = new URL(connectionString);
+  } catch {
+    throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL.');
+  }
+  if (!['postgres:', 'postgresql:'].includes(parsedConnectionString.protocol)
+    || (!parsedConnectionString.hostname && !parsedConnectionString.searchParams.has('host'))
+    || !parsedConnectionString.pathname || parsedConnectionString.pathname === '/') {
+    throw new Error('DATABASE_URL must be a valid PostgreSQL connection URL.');
+  }
   if (postgresInstance) return postgresInstance;
   const candidate = new PostgresDatabase(connectionString, options);
   try {

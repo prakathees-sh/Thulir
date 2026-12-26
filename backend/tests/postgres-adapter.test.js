@@ -77,6 +77,16 @@ test('production database initialization requires PostgreSQL and accepts a dispo
     });
     assert.notEqual(missing.status, 0);
     assert.match(`${missing.stderr}${missing.stdout}`, /DATABASE_URL is required in production/);
+    const malformedSecret = 'm3-connection-secret-sentinel';
+    const malformed = spawnSync(process.execPath, ['--input-type=module', '-e', moduleCall], {
+      cwd: new URL('..', import.meta.url),
+      encoding: 'utf8',
+      env: { ...process.env, NODE_ENV: 'production', DATABASE_URL: `postgresql://user:${malformedSecret}@127.0.0.1:not-a-port/missing` },
+    });
+    const malformedOutput = `${malformed.stderr}${malformed.stdout}`;
+    assert.notEqual(malformed.status, 0);
+    assert.match(malformedOutput, /DATABASE_URL must be a valid PostgreSQL connection URL/);
+    assert.equal(malformedOutput.includes(malformedSecret), false);
     const invalid = spawnSync(process.execPath, ['--input-type=module', '-e', moduleCall], {
       cwd: new URL('..', import.meta.url),
       encoding: 'utf8',
